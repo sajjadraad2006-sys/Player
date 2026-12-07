@@ -68,4 +68,18 @@ class AppIconManagerTest {
             assertTrue("Default name for '$id' must not be blank", icon?.defaultName?.isNotBlank() == true)
         }
     }
+
+    @Test
+    fun findById_returnsDefaultForUnknownId() {
+        assertEquals("default", AppIconManager.findById("non_existent_alias").id)
+        assertEquals("azure", AppIconManager.findById("azure").id)
+    }
+
+    @Test
+    fun computeInSampleSize_downsamplesLargeImagesToPowerOfTwo() {
+        assertEquals(1, AppIconManager.computeInSampleSize(512, 512, 512))
+        assertEquals(2, AppIconManager.computeInSampleSize(1024, 1024, 512))
+        assertEquals(4, AppIconManager.computeInSampleSize(4000, 3000, 512))
+        assertEquals(1, AppIconManager.computeInSampleSize(0, 0, 512))
+    }
 }

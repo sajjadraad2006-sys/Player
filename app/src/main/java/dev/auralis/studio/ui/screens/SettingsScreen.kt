@@ -2,6 +2,7 @@ package dev.auralis.studio.ui.screens
 
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -11,12 +12,21 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.material.icons.filled.AddPhotoAlternate
+import androidx.compose.material.icons.filled.Edit
 import coil.compose.AsyncImage
-import java.io.File
-import java.io.FileOutputStream
+import coil.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -102,8 +112,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Dashboard
 import dev.auralis.studio.ui.components.ColorPickerDialog
-import androidx.compose.foundation.Image
-import androidx.compose.ui.res.painterResource
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.text.style.TextAlign
 import android.widget.Toast
@@ -142,23 +150,29 @@ fun SettingsScreen(
     onHomeLayoutChange: (dev.auralis.studio.core.model.HomeLayoutSettings) -> Unit = {},
     appDisplayName: String = "",
     activeAppIconAlias: String = "default",
+    customAppIconPath: String? = null,
+    useCustomAppIcon: Boolean = false,
     onAppDisplayNameChange: (String) -> Unit = {},
     onAppIconChange: (String) -> Unit = {},
-    youtubeLyricsTranslation: Boolean = true,
+    onCustomAppIconSaved: (String) -> Unit = {},
+    onSelectCustomIcon: () -> Unit = {},
+    onRemoveCustomIcon: () -> Unit = {},
+    youtubeLyricsTranslation: Boolean = false,
     onYoutubeLyricsTranslationChange: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    var section by remember { mutableStateOf(SettingsSection.ROOT) }
+    var sectionName by rememberSaveable { mutableStateOf(SettingsSection.ROOT.name) }
+    val section = runCatching { SettingsSection.valueOf(sectionName) }.getOrDefault(SettingsSection.ROOT)
 
     // Intercept system Back when inside a sub-screen
     BackHandler(enabled = section != SettingsSection.ROOT) {
-        section = SettingsSection.ROOT
+        sectionName = SettingsSection.ROOT.name
     }
 
     when (section) {
         SettingsSection.ROOT -> SettingsRoot(
             modifier = modifier,
-            onNavigate = { section = it },
+            onNavigate = { sectionName = it.name },
             onBack = onNavigateHome,
             notificationNeeded = Build.VERSION.SDK_INT >= 33 && !notificationPermissionGranted,
         )
@@ -167,21 +181,26 @@ fun SettingsScreen(
             onThemeChange = onThemeChange,
             appDisplayName = appDisplayName,
             activeAppIconAlias = activeAppIconAlias,
+            customAppIconPath = customAppIconPath,
+            useCustomAppIcon = useCustomAppIcon,
             onAppDisplayNameChange = onAppDisplayNameChange,
             onAppIconChange = onAppIconChange,
+            onCustomAppIconSaved = onCustomAppIconSaved,
+            onSelectCustomIcon = onSelectCustomIcon,
+            onRemoveCustomIcon = onRemoveCustomIcon,
             youtubeLyricsTranslation = youtubeLyricsTranslation,
             onYoutubeLyricsTranslationChange = onYoutubeLyricsTranslationChange,
-            onBack = { section = SettingsSection.ROOT },
+            onBack = { sectionName = SettingsSection.ROOT.name },
             modifier = modifier,
         )
         SettingsSection.HOME_LAYOUT -> HomeLayoutSection(
             homeLayout = homeLayout,
             onHomeLayoutChange = onHomeLayoutChange,
-            onBack = { section = SettingsSection.ROOT },
+            onBack = { sectionName = SettingsSection.ROOT.name },
             modifier = modifier,
         )
         SettingsSection.LANGUAGE -> LanguageSection(
-            onBack = { section = SettingsSection.ROOT },
+            onBack = { sectionName = SettingsSection.ROOT.name },
             modifier = modifier,
         )
         SettingsSection.LIBRARY -> LibrarySection(
@@ -202,13 +221,13 @@ fun SettingsScreen(
             onKeepSuspiciousFile = onKeepSuspiciousFile,
             onRepairMetadata = onRepairDownloadMetadata,
             metadataRepairMessage = metadataRepairMessage,
-            onBack = { section = SettingsSection.ROOT },
+            onBack = { sectionName = SettingsSection.ROOT.name },
             modifier = modifier,
         )
         SettingsSection.PROVIDERS -> ProvidersSection(
             downloadQuality = downloadQuality,
             onDownloadQualityChange = onDownloadQualityChange,
-            onBack = { section = SettingsSection.ROOT },
+            onBack = { sectionName = SettingsSection.ROOT.name },
             modifier = modifier,
         )
         SettingsSection.PRIVACY -> PrivacySection(
@@ -216,11 +235,15 @@ fun SettingsScreen(
             notificationPermissionGranted = notificationPermissionGranted,
             onRequestAudioPermission = onRequestAudioPermission,
             onRequestNotifications = onRequestNotifications,
-            onBack = { section = SettingsSection.ROOT },
+            onBack = { sectionName = SettingsSection.ROOT.name },
             modifier = modifier,
         )
         SettingsSection.ABOUT -> AboutSection(
-            onBack = { section = SettingsSection.ROOT },
+            appDisplayName = appDisplayName,
+            activeAppIconAlias = activeAppIconAlias,
+            useCustomAppIcon = useCustomAppIcon,
+            customAppIconPath = customAppIconPath,
+            onBack = { sectionName = SettingsSection.ROOT.name },
             modifier = modifier,
         )
     }
@@ -354,14 +377,22 @@ private fun AppearanceSection(
     onThemeChange: (ThemeSettings) -> Unit,
     appDisplayName: String = "",
     activeAppIconAlias: String = "default",
+    customAppIconPath: String? = null,
+    useCustomAppIcon: Boolean = false,
     onAppDisplayNameChange: (String) -> Unit = {},
     onAppIconChange: (String) -> Unit = {},
-    youtubeLyricsTranslation: Boolean = true,
+    onCustomAppIconSaved: (String) -> Unit = {},
+    onSelectCustomIcon: () -> Unit = {},
+    onRemoveCustomIcon: () -> Unit = {},
+    youtubeLyricsTranslation: Boolean = false,
     onYoutubeLyricsTranslationChange: (Boolean) -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    val defaultAppName = stringResource(R.string.app_name)
     LazyColumn(modifier, contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 40.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -374,12 +405,30 @@ private fun AppearanceSection(
         item {
             SettingsCard(stringResource(R.string.app_icon_and_name_customization)) {
                 // App Name editor
-                var isEditingName by remember { mutableStateOf(false) }
-                var tempName by remember(appDisplayName) { mutableStateOf(appDisplayName) }
+                var isEditingName by rememberSaveable { mutableStateOf(false) }
+                var tempName by rememberSaveable(appDisplayName) { mutableStateOf(appDisplayName) }
+                val saveDisplayName = {
+                    val trimmed = tempName.trim()
+                    onAppDisplayNameChange(trimmed)
+                    isEditingName = false
+                    val message = if (trimmed.isBlank()) {
+                        context.getString(R.string.app_name_reset)
+                    } else {
+                        context.getString(R.string.app_name_saved, trimmed)
+                    }
+                    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+                }
 
                 Column {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable {
+                                tempName = appDisplayName
+                                isEditingName = !isEditingName
+                            }
+                            .padding(vertical = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -391,14 +440,19 @@ private fun AppearanceSection(
                                 color = colors.onSurface,
                             )
                             Text(
-                                text = if (appDisplayName.isNotBlank()) appDisplayName else stringResource(R.string.app_name),
+                                text = appDisplayName.ifBlank { defaultAppName },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.primary,
                             )
                         }
-                        IconButton(onClick = { isEditingName = !isEditingName }) {
+                        IconButton(
+                            onClick = {
+                                tempName = appDisplayName
+                                isEditingName = !isEditingName
+                            },
+                        ) {
                             Icon(
-                                imageVector = Icons.Default.Build,
+                                imageVector = Icons.Default.Edit,
                                 contentDescription = stringResource(R.string.edit),
                                 tint = colors.primary,
                                 modifier = Modifier.size(20.dp),
@@ -412,21 +466,41 @@ private fun AppearanceSection(
                             value = tempName,
                             onValueChange = { tempName = it },
                             label = { Text(stringResource(R.string.customize_app_name)) },
-                            placeholder = { Text(stringResource(R.string.app_name)) },
+                            placeholder = { Text(defaultAppName) },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                            keyboardActions = KeyboardActions(onDone = { saveDisplayName() }),
                             modifier = Modifier.fillMaxWidth(),
                             trailingIcon = {
-                                IconButton(
-                                    onClick = {
-                                        onAppDisplayNameChange(tempName.trim())
-                                        isEditingName = false
-                                    }
-                                ) {
+                                IconButton(onClick = saveDisplayName) {
                                     Icon(Icons.Default.Check, contentDescription = stringResource(R.string.save), tint = colors.primary)
                                 }
-                            }
+                            },
                         )
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        ) {
+                            if (appDisplayName.isNotBlank() || tempName.isNotBlank()) {
+                                TextButton(
+                                    onClick = {
+                                        tempName = ""
+                                        onAppDisplayNameChange("")
+                                        isEditingName = false
+                                        Toast.makeText(context, context.getString(R.string.app_name_reset), Toast.LENGTH_SHORT).show()
+                                    },
+                                ) {
+                                    Text(stringResource(R.string.reset_to_default_name))
+                                }
+                            }
+                            Button(
+                                onClick = saveDisplayName,
+                                shape = RoundedCornerShape(10.dp),
+                            ) {
+                                Text(stringResource(R.string.save))
+                            }
+                        }
                     }
                 }
 
@@ -447,22 +521,22 @@ private fun AppearanceSection(
                     )
                     Spacer(Modifier.height(10.dp))
 
-                    val context = LocalContext.current
-                    var customIconFile by remember {
-                        mutableStateOf(File(context.filesDir, "custom_app_icon.png").takeIf { it.exists() && it.length() > 0 })
+                    val customIconFile = remember(customAppIconPath) {
+                        AppIconManager.resolveCustomIconFile(context, customAppIconPath)
                     }
                     val pickCustomIconLauncher = rememberLauncherForActivityResult(
-                        contract = ActivityResultContracts.GetContent()
-                    ) { uri: android.net.Uri? ->
+                        contract = ActivityResultContracts.PickVisualMedia(),
+                    ) { uri: Uri? ->
                         if (uri != null) {
-                            runCatching {
-                                context.contentResolver.openInputStream(uri)?.use { input ->
-                                    val outFile = File(context.filesDir, "custom_app_icon.png")
-                                    FileOutputStream(outFile).use { output ->
-                                        input.copyTo(output)
-                                    }
-                                    customIconFile = outFile
-                                    Toast.makeText(context, context.getString(R.string.custom_icon), Toast.LENGTH_SHORT).show()
+                            coroutineScope.launch {
+                                val savedFile = withContext(Dispatchers.IO) {
+                                    AppIconManager.saveCustomIconFromUri(context.applicationContext, uri)
+                                }
+                                if (savedFile != null) {
+                                    onCustomAppIconSaved(savedFile.absolutePath)
+                                    Toast.makeText(context, context.getString(R.string.custom_icon_applied), Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(context, context.getString(R.string.custom_icon_load_failed), Toast.LENGTH_SHORT).show()
                                 }
                             }
                         }
@@ -472,7 +546,7 @@ private fun AppearanceSection(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         contentPadding = PaddingValues(vertical = 6.dp),
                     ) {
-                        // 1. Add Custom Icon Tile
+                        // 1. Add / Change Custom Photo Tile
                         item(key = "add_custom_icon") {
                             val addInteractionSource = remember { MutableInteractionSource() }
                             val isAddPressed by addInteractionSource.collectIsPressedAsState()
@@ -485,9 +559,11 @@ private fun AppearanceSection(
                                     .graphicsLayer { scaleX = addScaleX; scaleY = addScaleY }
                                     .clip(RoundedCornerShape(16.dp))
                                     .clickable(interactionSource = addInteractionSource, indication = null) {
-                                        pickCustomIconLauncher.launch("image/*")
+                                        pickCustomIconLauncher.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+                                        )
                                     }
-                                    .padding(2.dp)
+                                    .padding(2.dp),
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -498,8 +574,8 @@ private fun AppearanceSection(
                                         .border(
                                             width = 1.5.dp,
                                             color = colors.primary.copy(alpha = 0.6f),
-                                            shape = RoundedCornerShape(16.dp)
-                                        )
+                                            shape = RoundedCornerShape(16.dp),
+                                        ),
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.AddPhotoAlternate,
@@ -522,9 +598,10 @@ private fun AppearanceSection(
                             }
                         }
 
-                        // 2. Custom Icon Card (if user has selected a custom photo)
+                        // 2. Saved Custom Icon Tile (tapping selects it; does NOT reopen the picker)
                         customIconFile?.let { cFile ->
-                            item(key = "custom_chosen_icon") {
+                            item(key = "custom_chosen_icon_${cFile.name}") {
+                                val isCustomSelected = useCustomAppIcon
                                 val customInteractionSource = remember { MutableInteractionSource() }
                                 val isCustomPressed by customInteractionSource.collectIsPressedAsState()
                                 val customScaleX by animateFloatAsState(if (isCustomPressed) 1.08f else 1f, spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium))
@@ -536,35 +613,66 @@ private fun AppearanceSection(
                                         .graphicsLayer { scaleX = customScaleX; scaleY = customScaleY }
                                         .clip(RoundedCornerShape(16.dp))
                                         .clickable(interactionSource = customInteractionSource, indication = null) {
-                                            pickCustomIconLauncher.launch("image/*")
+                                            if (!isCustomSelected) {
+                                                onSelectCustomIcon()
+                                                Toast.makeText(context, context.getString(R.string.custom_icon_applied), Toast.LENGTH_SHORT).show()
+                                            }
                                         }
-                                        .padding(2.dp)
+                                        .padding(2.dp),
                                 ) {
                                     Box(
                                         contentAlignment = Alignment.Center,
                                         modifier = Modifier
                                             .size(64.dp)
                                             .clip(RoundedCornerShape(16.dp))
-                                            .background(colors.surfaceVariant)
+                                            .background(if (isCustomSelected) colors.primary.copy(alpha = 0.15f) else colors.surfaceVariant)
                                             .border(
-                                                width = 2.5.dp,
-                                                color = colors.primary,
-                                                shape = RoundedCornerShape(16.dp)
-                                            )
+                                                width = if (isCustomSelected) 2.5.dp else 1.dp,
+                                                color = if (isCustomSelected) colors.primary else colors.outline.copy(alpha = 0.25f),
+                                                shape = RoundedCornerShape(16.dp),
+                                            ),
                                     ) {
                                         AsyncImage(
-                                            model = cFile,
+                                            model = ImageRequest.Builder(context)
+                                                .data(cFile)
+                                                .size(192)
+                                                .crossfade(true)
+                                                .build(),
                                             contentDescription = stringResource(R.string.custom_icon),
                                             contentScale = ContentScale.Crop,
                                             modifier = Modifier.fillMaxSize(),
                                         )
+                                        if (isCustomSelected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .background(colors.primary.copy(alpha = 0.22f)),
+                                                contentAlignment = Alignment.TopEnd,
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .padding(4.dp)
+                                                        .size(20.dp)
+                                                        .clip(CircleShape)
+                                                        .background(colors.primary),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = null,
+                                                        tint = colors.onPrimary,
+                                                        modifier = Modifier.size(13.dp),
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                     Spacer(Modifier.height(6.dp))
                                     Text(
                                         text = stringResource(R.string.custom_icon),
                                         style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.primary,
+                                        fontWeight = if (isCustomSelected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isCustomSelected) colors.primary else colors.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.width(68.dp),
@@ -576,7 +684,7 @@ private fun AppearanceSection(
 
                         // 3. Preset Adaptive Icons (Edge-to-edge, Zoomed in, Squash & Stretch UX motion)
                         items(AppIconManager.availableIcons, key = { it.id }) { iconOption ->
-                            val isSelected = iconOption.id == activeAppIconAlias
+                            val isSelected = !useCustomAppIcon && iconOption.id == activeAppIconAlias
                             val itemInteractionSource = remember { MutableInteractionSource() }
                             val isPressed by itemInteractionSource.collectIsPressedAsState()
                             val scaleX by animateFloatAsState(if (isPressed) 1.08f else 1f, spring(dampingRatio = 0.75f, stiffness = Spring.StiffnessMedium))
@@ -589,14 +697,10 @@ private fun AppearanceSection(
                                     .clip(RoundedCornerShape(16.dp))
                                     .clickable(interactionSource = itemInteractionSource, indication = null) {
                                         if (!isSelected) {
-                                            val changed = AppIconManager.setAppIcon(context, iconOption.id)
-                                            if (changed) {
-                                                onAppIconChange(iconOption.id)
-                                                Toast.makeText(context, context.getString(iconOption.titleRes), Toast.LENGTH_SHORT).show()
-                                            }
+                                            onAppIconChange(iconOption.id)
                                         }
                                     }
-                                    .padding(2.dp)
+                                    .padding(2.dp),
                             ) {
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -607,11 +711,15 @@ private fun AppearanceSection(
                                         .border(
                                             width = if (isSelected) 2.5.dp else 1.dp,
                                             color = if (isSelected) colors.primary else colors.outline.copy(alpha = 0.25f),
-                                            shape = RoundedCornerShape(16.dp)
-                                        )
+                                            shape = RoundedCornerShape(16.dp),
+                                        ),
                                 ) {
-                                    androidx.compose.foundation.Image(
-                                        painter = androidx.compose.ui.res.painterResource(iconOption.iconRes),
+                                    AsyncImage(
+                                        model = ImageRequest.Builder(context)
+                                            .data(iconOption.iconRes)
+                                            .size(192)
+                                            .crossfade(false)
+                                            .build(),
                                         contentDescription = stringResource(iconOption.titleRes),
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
@@ -623,7 +731,7 @@ private fun AppearanceSection(
                                             modifier = Modifier
                                                 .fillMaxSize()
                                                 .background(colors.primary.copy(alpha = 0.22f)),
-                                            contentAlignment = Alignment.TopEnd
+                                            contentAlignment = Alignment.TopEnd,
                                         ) {
                                             Box(
                                                 modifier = Modifier
@@ -637,7 +745,7 @@ private fun AppearanceSection(
                                                     imageVector = Icons.Default.Check,
                                                     contentDescription = null,
                                                     tint = colors.onPrimary,
-                                                    modifier = Modifier.size(13.dp)
+                                                    modifier = Modifier.size(13.dp),
                                                 )
                                             }
                                         }
@@ -654,6 +762,57 @@ private fun AppearanceSection(
                                     modifier = Modifier.width(68.dp),
                                     textAlign = TextAlign.Center,
                                 )
+                            }
+                        }
+                    }
+
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = stringResource(R.string.app_branding_note),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurface.copy(alpha = 0.65f),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (ShortcutManagerCompat.isRequestPinShortcutSupported(context)) {
+                            FilledTonalButton(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        val ok = withContext(Dispatchers.IO) {
+                                            AppIconManager.pinAppShortcut(
+                                                context = context.applicationContext,
+                                                label = appDisplayName.ifBlank { defaultAppName },
+                                                useCustomIcon = useCustomAppIcon,
+                                                customIconPath = customIconFile?.absolutePath,
+                                                activeAliasId = activeAppIconAlias,
+                                            )
+                                        }
+                                        Toast.makeText(
+                                            context,
+                                            context.getString(
+                                                if (ok) R.string.pin_shortcut_requested else R.string.pin_shortcut_unsupported,
+                                            ),
+                                            Toast.LENGTH_SHORT,
+                                        ).show()
+                                    }
+                                },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(12.dp),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.pin_shortcut_button),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (customIconFile != null) {
+                            TextButton(onClick = onRemoveCustomIcon) {
+                                Text(stringResource(R.string.remove_custom_icon), color = colors.error)
                             }
                         }
                     }
@@ -1312,8 +1471,23 @@ private fun PermissionStatusRow(
 
 // ─── About section ────────────────────────────────────────────────────────────
 @Composable
-private fun AboutSection(onBack: () -> Unit, modifier: Modifier = Modifier) {
+private fun AboutSection(
+    appDisplayName: String = "",
+    activeAppIconAlias: String = "default",
+    useCustomAppIcon: Boolean = false,
+    customAppIconPath: String? = null,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val effectiveAppName = appDisplayName.ifBlank { stringResource(R.string.app_name) }
+    val customIconFile = remember(customAppIconPath) {
+        AppIconManager.resolveCustomIconFile(context, customAppIconPath)
+    }
+    val activeIconOption = remember(activeAppIconAlias) {
+        AppIconManager.findById(activeAppIconAlias)
+    }
     LazyColumn(modifier, contentPadding = PaddingValues(16.dp, 12.dp, 16.dp, 40.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1322,8 +1496,31 @@ private fun AboutSection(onBack: () -> Unit, modifier: Modifier = Modifier) {
             }
         }
         item {
-            SettingsCard(stringResource(R.string.about)) {
-                Text(stringResource(R.string.version_value, BuildConfig.VERSION_NAME), style = MaterialTheme.typography.bodyLarge, color = colors.onSurface)
+            SettingsCard(effectiveAppName) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(if (useCustomAppIcon && customIconFile != null) customIconFile else activeIconOption.iconRes)
+                            .size(192)
+                            .crossfade(true)
+                            .build(),
+                        contentDescription = effectiveAppName,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(1.dp, colors.outline.copy(alpha = 0.25f), RoundedCornerShape(14.dp)),
+                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(effectiveAppName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = colors.onSurface)
+                        Text(stringResource(R.string.version_value, BuildConfig.VERSION_NAME), style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
                 Text(stringResource(R.string.package_name, BuildConfig.APPLICATION_ID), style = MaterialTheme.typography.bodySmall, color = colors.onSurface.copy(0.60f))
                 Spacer(Modifier.height(2.dp))
                 Text(stringResource(R.string.android_version, Build.VERSION.RELEASE, Build.VERSION.SDK_INT), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)

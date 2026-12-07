@@ -555,4 +555,17 @@
     <string name="custom_icon">Custom</string>
     <string name="save">Save</string>
     <string name="edit">Edit</string>
+    <string name="welcome_to_app_name">Welcome to %1$s</string>
+    <string name="app_name_saved">App name updated to %1$s</string>
+    <string name="app_name_reset">App name reset to default</string>
+    <string name="reset_to_default_name">Reset name</string>
+    <string name="custom_icon_applied">Custom icon applied</string>
+    <string name="custom_icon_load_failed">Could not load the selected image. Please choose another photo.</string>
+    <string name="icon_changed_to">App icon changed to %1$s</string>
+    <string name="icon_change_failed">Failed to change launcher icon</string>
+    <string name="pin_shortcut_button">Pin Custom Icon &amp; Name to Home Screen</string>
+    <string name="pin_shortcut_requested">Home screen shortcut prompt sent</string>
+    <string name="pin_shortcut_unsupported">Your launcher does not support pinning custom shortcuts</string>
+    <string name="app_branding_note">Preset icons update the system launcher icon. Custom photos and custom names update the app interface, recents screen, and home-screen shortcuts.</string>
+    <string name="remove_custom_icon">Remove custom icon</string>
 </resources>
