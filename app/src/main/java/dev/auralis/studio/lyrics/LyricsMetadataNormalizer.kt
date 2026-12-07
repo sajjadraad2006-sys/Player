@@ -7,33 +7,43 @@ import dev.auralis.studio.online.SearchNormalization
  * with comprehensive Arabic transliteration and artist alias resolution.
  */
 object LyricsMetadataNormalizer {
-    private val extension = Regex("\\.(mp3|m4a|aac|flac|ogg|opus|wav)$", RegexOption.IGNORE_CASE)
+    private val extension = Regex("\\.(mp3|m4a|aac|flac|ogg|opus|wav|webm|wma)$", RegexOption.IGNORE_CASE)
     private val trackNumber = Regex("^\\s*\\d{1,3}[ ._-]+")
-    private val bracketed = Regex("[\\[(]([^]\\)]*)[]\\)]")
+    private val bracketed = Regex("[\\[(【「]([^\\])】」]*)[\\])】」]")
     private val noise = Regex(
-        "\\b(official\\s+(music\\s+)?(audio|video)|lyrics?|lyric\\s+video|audio\\s+only|visuali[sz]er|4k|hd|remaster(ed)?|clip\\s+officiel)\\b",
+        "\\b(official\\s+(music\\s+)?(audio|video)|official\\s+lyric\\s+video|official\\s+visualizer|official\\s+channel|official|lyrics?\\s+video|with\\s+lyrics|lyrics?|audio\\s+only|audio|video|visuali[sz]er|4k|hd|hq|uhd|explicit|clean|remaster(ed)?|clip\\s+officiel|prod\\.?\\s+by\\s+[^\\])]+)\\b",
         RegexOption.IGNORE_CASE,
     )
-    private val emptyBrackets = Regex("[\\[(]\\s*[]\\)]")
+    private val featuringBracket = Regex(
+        "\\s*[\\[(](?:feat\\.?|ft\\.?|featuring|with|prod\\.?)\\s+[^\\])]+[\\])]",
+        RegexOption.IGNORE_CASE,
+    )
+    private val featuringTrailing = Regex(
+        "\\s+(?:feat\\.?|ft\\.?|featuring)\\s+[^\\-–—|]+$",
+        RegexOption.IGNORE_CASE,
+    )
+    private val hashtagsTrailing = Regex("(?:\\s+#\\S+)+\\s*$")
+    private val emptyBrackets = Regex("[\\[(【「]\\s*[\\])】」]")
 
     private val channelPrefix = Regex(
         """^(?:TikTok(?:\s+Music)?|Status|BGM|Reels|Trending|Shorts|Full\s+Song|Remix|Slowed(?:\s+\+?\s*Reverb)?)\s*[-–—:]\s*""",
         RegexOption.IGNORE_CASE,
     )
     private val arabicBracketNoiseWords = listOf(
-        "فيديو كليب", "فيديو", "كليب", "حصريا", "حصرياً", "أغنية", "اغنية", "كاملة", "مترجمة", "كلمات",
-        "مع الكلمات", "ريمكس", "أوديو", "اوديو", "المطرب", "الفنان", "الرسمي", "الرسمية",
+        "فيديو كليب", "فيديو", "كليب حصري", "كليب", "حصريا", "حصرياً", "أغنية", "اغنية", "كاملة", "مترجمة", "مترجم",
+        "كلمات", "مع الكلمات", "بالكلمات", "ريمكس", "أوديو", "اوديو", "المطرب", "الفنان", "الرسمي", "الرسمية",
+        "النسخة الأصلية", "النسخة الاصلية", "الأصلية", "الاصليه", "بدون إيقاع", "بدون ايقاع",
         "جلسة", "حفلة", "طرب", "مكس", "روقان", "هادئ", "مسرع", "مبطأ", "بطيء", "بطيئ",
         "تراك", "كلبس", "بدون نت", "بدون موسيقى"
     )
 
     private val arabicPromotionalNoise = Regex(
-        """(?<=^|[\s_—–\-|:])(?:فيديو\s+كليب|فيديو|كليب|حصريا|حصرياً|الرسمي|الرسمية|مترجمة|أوديو|اوديو|المطرب|الفنان)(?=$|[\s_—–\-|:])""",
+        """(?<=^|[\s_—–\-|:])(?:فيديو\s+كليب|فيديو|كليب\s+حصري|كليب|حصريا|حصرياً|الرسمي|الرسمية|مترجمة|مترجم|بالكلمات|مع\s+الكلمات|أوديو|اوديو|المطرب|الفنان)(?=$|[\s_—–\-|:])""",
         RegexOption.IGNORE_CASE,
     )
 
     private val arabicTrailingNoise = Regex(
-        """\s*[-–—|:]\s*(?:فيديو\s+كليب|فيديو|كليب|حصريا|حصرياً|الرسمي|الرسمية|مترجمة|أوديو|اوديو|كلمات|مع\s+الكلمات|كاملة|روقان|مسرع|مبطأ|بدون\s+موسيقى)\s*$""",
+        """\s*[-–—|:]\s*(?:فيديو\s+كليب|فيديو|كليب\s+حصري|كليب|حصريا|حصرياً|الرسمي|الرسمية|مترجمة|مترجم|أوديو|اوديو|كلمات|بالكلمات|مع\s+الكلمات|كاملة|روقان|مسرع|مبطأ|بدون\s+موسيقى|بدون\s+ايقاع|بدون\s+إيقاع)\s*$""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -181,6 +191,7 @@ object LyricsMetadataNormalizer {
                 'ن' -> sb.append('n')
                 'ه' -> sb.append('h')
                 'و' -> sb.append('w')
+                'ؤ' -> sb.append('w')
                 'ي' -> sb.append('y')
                 'ء' -> { /* glottal stop ignored */ }
                 ' ' -> sb.append(' ')
@@ -266,6 +277,16 @@ object LyricsMetadataNormalizer {
         fun addVariationsFor(t: String, a: String) {
             if (t.isBlank()) return
             list.add(t to a)
+            val primaryA = primaryArtist(a)
+            if (primaryA.isNotBlank() && primaryA != a) {
+                list.add(t to primaryA)
+            }
+            if (isArabic(t)) {
+                val normArT = normalizeArabic(t)
+                if (normArT.isNotBlank() && normArT != t) {
+                    list.add(normArT to a)
+                }
+            }
             if (isArabic(a) && a.isNotBlank()) {
                 val aliases = getArtistLatinAliases(a)
                 for (alias in aliases) {
@@ -294,13 +315,27 @@ object LyricsMetadataNormalizer {
         return list.distinct()
     }
 
+    /** Extracts the lead artist before featured collaborators (`feat.`, `ft.`, `&`, `,`, `x`). */
+    fun primaryArtist(raw: String): String {
+        val clean = artist(raw)
+        if (clean.isBlank()) return ""
+        val split = clean.split(
+            Regex("""\s*(?:,|&|\+|/|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\bx\b|\bمع\b)\s*""", RegexOption.IGNORE_CASE),
+            limit = 2,
+        )
+        return split.firstOrNull()?.trim().orEmpty()
+    }
+
     fun title(raw: String): String {
         var value = raw.trim().replace(extension, "").replace('_', ' ')
+        value = hashtagsTrailing.replace(value, "")
         value = channelPrefix.replace(value, "")
         value = value.replace(trackNumber, "")
+        value = featuringBracket.replace(value, "")
         value = bracketed.replace(value) { match ->
             if (noise.containsMatchIn(match.groupValues[1]) || containsArabicNoise(match.groupValues[1])) "" else match.value
         }
+        value = featuringTrailing.replace(value, "")
         value = noise.replace(value, "")
         value = arabicTrailingNoise.replace(value, "")
         value = arabicPromotionalNoise.replace(value, "")
@@ -310,7 +345,14 @@ object LyricsMetadataNormalizer {
 
     fun artist(raw: String): String {
         var value = raw.trim()
-        if (value.equals("unknown artist", true) || value.equals("<unknown>", true) || value.equals("YouTube", true)) {
+        if (value.equals("unknown artist", true) ||
+            value.equals("<unknown>", true) ||
+            value.equals("unknown", true) ||
+            value.equals("YouTube", true) ||
+            value.equals("Various Artists", true) ||
+            value.equals("Music", true) ||
+            value.equals("Lyrune", true)
+        ) {
             return ""
         }
         if (value.endsWith("VEVO", ignoreCase = true) && value.length > 4) {
@@ -318,6 +360,9 @@ object LyricsMetadataNormalizer {
         }
         if (value.endsWith("- Topic", ignoreCase = true) && value.length > 7) {
             value = value.dropLast(7).trim()
+        }
+        if (value.endsWith("Official Channel", ignoreCase = true) && value.length > 16) {
+            value = value.dropLast(16).trim(' ', '-', '|')
         }
         if (!value.contains(" ")) {
             value = value.replace(Regex("(?<=[a-z])(?=[A-Z])"), " ")

@@ -242,11 +242,15 @@ fun SearchScreen(
             value = query,
             onValueChange = {
                 onQueryChange(it)
-                if (selectedTab == 1 && it.length >= 2) {
-                    if (selectedOnlineCategory == 1) {
-                        onSearchPlaylists(it)
-                    } else {
-                        onSearchOnline(it)
+                if (selectedTab == 1) {
+                    if (it.isBlank()) {
+                        if (selectedOnlineCategory == 1) onSearchPlaylists("") else onSearchOnline("")
+                    } else if (it.trim().length >= 2) {
+                        if (selectedOnlineCategory == 1) {
+                            onSearchPlaylists(it)
+                        } else {
+                            onSearchOnline(it)
+                        }
                     }
                 }
             },
@@ -265,7 +269,10 @@ fun SearchScreen(
             },
             trailingIcon = {
                 if (query.isNotBlank()) {
-                    IconButton(onClick = { onQueryChange("") }) {
+                    IconButton(onClick = {
+                        onQueryChange("")
+                        if (selectedOnlineCategory == 1) onSearchPlaylists("") else onSearchOnline("")
+                    }) {
                         Icon(Icons.Default.Clear, contentDescription = stringResource(R.string.clear), tint = colors.onSurfaceVariant)
                     }
                 }
@@ -770,6 +777,14 @@ fun SearchScreen(
                             color = colors.onBackground.copy(alpha = 0.75f),
                             textAlign = TextAlign.Center,
                         )
+                        if (query.isNotBlank()) {
+                            Spacer(Modifier.height(12.dp))
+                            androidx.compose.material3.FilledTonalButton(
+                                onClick = { onSearchOnline(query) },
+                            ) {
+                                Text(stringResource(R.string.retry_search))
+                            }
+                        }
                     }
                 }
             } else {

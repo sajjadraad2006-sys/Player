@@ -24,9 +24,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -106,10 +109,13 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -214,6 +220,7 @@ fun PlayerScreen(
     val isLtr = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Ltr
 
     var queueVisible by remember { mutableStateOf(false) }
+    var showLyricsTranslation by rememberSaveable(track?.uri) { mutableStateOf(false) }
     var pointA by remember(state.currentMediaItem?.mediaId) { mutableLongStateOf(-1L) }
     var pointB by remember(state.currentMediaItem?.mediaId) { mutableLongStateOf(-1L) }
 
@@ -335,9 +342,12 @@ fun PlayerScreen(
                     PAGE_LYRICS     -> LyricsPage(
                         state                  = lyricsState,
                         positionMs             = state.positionMs,
+                        trackUri               = track?.uri,
                         lyricsClock            = lyricsClock,
                         lyricsCandidates       = lyricsCandidates,
                         isSearchingCandidates  = isSearchingLyricsCandidates,
+                        showTranslation        = showLyricsTranslation,
+                        onSetShowTranslation   = { showLyricsTranslation = it },
                         onSeek                 = onSeek,
                         onRetry                = onRetryLyrics,
                         onImport               = onImportLyrics,
@@ -382,6 +392,7 @@ fun PlayerScreen(
                         track     = track,
                         lyricsState = lyricsState,
                         positionMs = state.positionMs,
+                        showTranslation = showLyricsTranslation,
                     )
                 }
             }
@@ -889,14 +900,17 @@ private fun PlayerPage(
 // ─────────────────────────────────────────────────────────────────────────────
 // Lyrics Page (left)
 // ─────────────────────────────────────────────────────────────────────────────
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun LyricsPage(
     state: LyricsUiState,
     positionMs: Long,
+    trackUri: String?,
     lyricsClock: dev.auralis.studio.lyrics.LyricsClock?,
     lyricsCandidates: List<dev.auralis.studio.lyrics.LrclibTrack>,
     isSearchingCandidates: Boolean = false,
+    showTranslation: Boolean = false,
+    onSetShowTranslation: (Boolean) -> Unit = {},
     onSeek: (Long) -> Unit,
     onRetry: () -> Unit,
     onImport: () -> Unit,
@@ -909,46 +923,57 @@ private fun LyricsPage(
     val colors = MaterialTheme.colorScheme
     val listState = rememberLazyListState()
     val lyrics = (state as? LyricsUiState.Found)?.lyrics ?: SyncedLyrics.EMPTY
-    var manualQuery by remember { mutableStateOf("") }
+    var manualQuery by remember(trackUri) { mutableStateOf("") }
     var showCandidatesSheet by remember { mutableStateOf(false) }
-    var showTranslation by rememberSaveable(lyrics.lines) {
-        mutableStateOf(true)
-    }
+    var showOffsetControls by remember(trackUri) { mutableStateOf(false) }
+    val latestPositionMs by rememberUpdatedState(positionMs)
 
-    LaunchedEffect(lyrics.lines) {
-        if (lyrics.lines.isNotEmpty() && lyrics.lines.none { !it.translation.isNullOrBlank() }) {
-            onRequestTranslation()
+    var smoothPositionMs by remember(trackUri) { mutableLongStateOf(positionMs) }
+    LaunchedEffect(positionMs, trackUri) {
+        if (lyricsClock == null) {
+            smoothPositionMs = positionMs
         }
     }
-
-    var smoothPositionMs by remember(positionMs) { mutableLongStateOf(positionMs) }
-    LaunchedEffect(state, lyricsClock) {
-        if (state is LyricsUiState.Found) {
+    LaunchedEffect(state is LyricsUiState.Found, lyricsClock, trackUri) {
+        if (state is LyricsUiState.Found && lyrics.synced) {
             while (isActive) {
-                smoothPositionMs = lyricsClock?.tick() ?: positionMs
-                delay(16)
+                withFrameNanos {
+                    smoothPositionMs = lyricsClock?.tick() ?: latestPositionMs
+                }
             }
         }
     }
 
     val activeIndex = lyrics.activeIndex(smoothPositionMs)
-    var autoFollow by remember(lyrics.lines) { mutableStateOf(true) }
-    var programmaticScroll by remember { mutableStateOf(false) }
+    var autoFollow by remember(trackUri, lyrics.source, lyrics.lines.size) { mutableStateOf(true) }
 
+    // Only pause auto-follow on genuine user drag/touch, never on programmatic scrolls.
     LaunchedEffect(listState) {
-        snapshotFlow { listState.isScrollInProgress }.collect { scrolling ->
-            if (scrolling && !programmaticScroll) autoFollow = false
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is DragInteraction.Start) {
+                autoFollow = false
+            }
         }
     }
 
-    LaunchedEffect(activeIndex, autoFollow) {
-        if (activeIndex >= 0 && autoFollow) {
-            programmaticScroll = true
-            try {
-                listState.animateScrollToItem(index = activeIndex, scrollOffset = -120)
-            } finally {
-                programmaticScroll = false
+    LaunchedEffect(activeIndex, autoFollow, lyrics.lines.size) {
+        if (activeIndex >= 0 && autoFollow && lyrics.synced) {
+            val layoutInfo = listState.layoutInfo
+            val viewportHeight = layoutInfo.viewportSize.height
+            val beforePadding = layoutInfo.beforeContentPadding
+            val avgItemSize = layoutInfo.visibleItemsInfo
+                .takeIf { it.isNotEmpty() }
+                ?.let { items -> items.sumOf { it.size } / items.size }
+                ?: 96
+            val itemHeight = layoutInfo.visibleItemsInfo
+                .firstOrNull { it.index == activeIndex }
+                ?.size ?: avgItemSize
+            val centerOffset = if (viewportHeight > 0) {
+                beforePadding - ((viewportHeight - itemHeight) / 2).coerceAtLeast(0)
+            } else {
+                0
             }
+            listState.animateScrollToItem(index = activeIndex, scrollOffset = centerOffset)
         }
     }
 
@@ -967,6 +992,41 @@ private fun LyricsPage(
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.onSurface,
                 )
+                Spacer(Modifier.height(10.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedTextField(
+                        value = manualQuery,
+                        onValueChange = { manualQuery = it },
+                        label = { Text(stringResource(R.string.song_title)) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                if (manualQuery.isNotBlank()) {
+                                    onManualSearch(manualQuery)
+                                    showCandidatesSheet = false
+                                }
+                            },
+                        ),
+                        modifier = Modifier.weight(1f),
+                    )
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = {
+                            if (manualQuery.isNotBlank()) {
+                                onManualSearch(manualQuery)
+                                showCandidatesSheet = false
+                            }
+                        },
+                        enabled = manualQuery.isNotBlank(),
+                    ) {
+                        Text(stringResource(R.string.search))
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
 
                 if (isSearchingCandidates) {
@@ -1089,7 +1149,10 @@ private fun LyricsPage(
                 )
                 if (state != LyricsUiState.Loading) {
                     Spacer(Modifier.height(12.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         TextButton(onClick = onRetry) { Text(stringResource(R.string.retry_search)) }
                         TextButton(onClick = onImport) { Text(stringResource(R.string.import_lrc)) }
                         TextButton(onClick = {
@@ -1104,6 +1167,10 @@ private fun LyricsPage(
                             onValueChange = { manualQuery = it },
                             label = { Text(stringResource(R.string.song_title)) },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(
+                                onSearch = { if (manualQuery.isNotBlank()) onManualSearch(manualQuery) },
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         )
                         TextButton(
@@ -1115,236 +1182,314 @@ private fun LyricsPage(
             }
         }
     } else {
-        Box(Modifier.fillMaxSize()) {
-            LazyColumn(
-                state = listState,
-                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 140.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+        Column(Modifier.fillMaxSize()) {
+            // Pinned compact Lyrics Header Bar (always accessible without scrolling away from active line)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(colors.surfaceVariant.copy(alpha = 0.32f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
             ) {
-                if (lyrics.synced) {
-                    item(key = "offset") {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(colors.surfaceVariant.copy(alpha = 0.35f))
-                                .padding(vertical = 10.dp, horizontal = 12.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                            ) {
-                                IconButton(
-                                    onClick = { onOffsetChange(lyrics.offsetMs - 500L) },
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Text("-", fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = colors.primary)
-                                }
-
-                                Spacer(Modifier.width(10.dp))
-
-                                Text(
-                                    text = stringResource(R.string.lyrics_offset_value, lyrics.offsetMs),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.onSurface,
-                                )
-
-                                Spacer(Modifier.width(10.dp))
-
-                                IconButton(
-                                    onClick = { onOffsetChange(lyrics.offsetMs + 500L) },
-                                    modifier = Modifier.size(32.dp),
-                                ) {
-                                    Text("+", fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, color = colors.primary)
-                                }
-                            }
-
-                            Spacer(Modifier.height(6.dp))
-
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                TextButton(onClick = { onOffsetChange(lyrics.offsetMs - 1000L) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                    Text("-1s", fontSize = 11.sp)
-                                }
-                                TextButton(onClick = { onOffsetChange(lyrics.offsetMs - 500L) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                    Text("-500ms", fontSize = 11.sp)
-                                }
-                                TextButton(onClick = { onOffsetChange(lyrics.offsetMs - 100L) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                    Text("-100ms", fontSize = 11.sp)
-                                }
-                                TextButton(onClick = { onOffsetChange(0L) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
-                                    Text(stringResource(R.string.reset), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
-                                TextButton(onClick = { onOffsetChange(lyrics.offsetMs + 100L) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                    Text("+100ms", fontSize = 11.sp)
-                                }
-                                TextButton(onClick = { onOffsetChange(lyrics.offsetMs + 500L) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                    Text("+500ms", fontSize = 11.sp)
-                                }
-                                TextButton(onClick = { onOffsetChange(lyrics.offsetMs + 1000L) }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                                    Text("+1s", fontSize = 11.sp)
-                                }
-                            }
-
-                            Spacer(Modifier.height(4.dp))
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                            ) {
-                                TextButton(
-                                    onClick = {
-                                        onLoadCandidates()
-                                        showCandidatesSheet = true
-                                    },
-                                ) {
-                                    Text(stringResource(R.string.choose_lyrics_version), style = MaterialTheme.typography.labelSmall)
-                                }
-                                Spacer(Modifier.width(8.dp))
-                                val hasTranslations = lyrics.lines.any { !it.translation.isNullOrBlank() }
-                                IconButton(
-                                    onClick = {
-                                        if (!hasTranslations) {
-                                            showTranslation = true
-                                            onRequestTranslation()
-                                        } else {
-                                            showTranslation = !showTranslation
-                                        }
-                                    },
-                                    modifier = Modifier.size(36.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Translate,
-                                        contentDescription = stringResource(R.string.lyrics_translation_title),
-                                        tint = if (showTranslation) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.5f),
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (lyrics.synced) {
+                            val offsetChipLabel = formatOffsetShort(lyrics.offsetMs)
+                            AuralisFilterChip(
+                                selected = showOffsetControls || lyrics.offsetMs != 0L,
+                                onClick = { showOffsetControls = !showOffsetControls },
+                                label = offsetChipLabel,
+                            )
                         }
+                        TextButton(
+                            onClick = {
+                                onLoadCandidates()
+                                showCandidatesSheet = true
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text(stringResource(R.string.choose_lyrics_version), style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+
+                    val hasTranslations = lyrics.lines.any { !it.translation.isNullOrBlank() }
+                    IconButton(
+                        onClick = {
+                            if (!hasTranslations) {
+                                onSetShowTranslation(true)
+                                onRequestTranslation()
+                            } else {
+                                onSetShowTranslation(!showTranslation)
+                            }
+                        },
+                        modifier = Modifier.size(34.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Translate,
+                            contentDescription = stringResource(R.string.lyrics_translation_title),
+                            tint = if (showTranslation) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
-                itemsIndexed(lyrics.lines, key = { i, line -> "$i:${line.timeMs}" }) { index, line ->
-                    val isActive = index == activeIndex
-                    val scale by animateFloatAsState(if (isActive) 1.035f else 1f, tween(80), label = "lyric_scale")
-                    val lineColor by animateColorAsState(
-                        when {
-                            isActive -> colors.primary
-                            index < activeIndex -> colors.onSurface.copy(alpha = 0.44f)
-                            else -> colors.onSurface.copy(alpha = 0.72f)
-                        },
-                        tween(80),
-                        label = "lyric_color",
-                    )
 
-                    val adjustedPos = smoothPositionMs - lyrics.offsetMs
-                    val annotatedText = if (isActive && line.hasWordTiming) {
-                        androidx.compose.ui.text.buildAnnotatedString {
-                            val words = line.words!!
-                            for (wIdx in words.indices) {
-                                val word = words[wIdx]
-                                val nextWordStart = words.getOrNull(wIdx + 1)?.startTimeMs
-                                    ?: if (word.endTimeMs > 0) word.endTimeMs else (word.startTimeMs + 2000L)
-                                val isWordCurrent = adjustedPos >= word.startTimeMs && adjustedPos < nextWordStart
-                                val isWordPassed = adjustedPos >= nextWordStart
-                                val wordColor = when {
-                                    isWordCurrent -> colors.primary
-                                    isWordPassed -> colors.primary.copy(alpha = 0.85f)
-                                    else -> colors.onSurface.copy(alpha = 0.40f)
-                                }
-                                val wordWeight = if (isWordCurrent) FontWeight.Bold else FontWeight.SemiBold
-                                pushStyle(androidx.compose.ui.text.SpanStyle(color = wordColor, fontWeight = wordWeight))
-                                append(word.text)
-                                pop()
+                AnimatedVisibility(visible = lyrics.synced && showOffsetControls) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, bottom = 2.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                        ) {
+                            Text(
+                                text = stringResource(R.string.lyrics_offset_value, lyrics.offsetMs),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.onSurface,
+                            )
+                            if (lyrics.offsetMs != 0L) {
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "(${formatOffsetSeconds(lyrics.offsetMs)} • ${
+                                        stringResource(if (lyrics.offsetMs < 0L) R.string.lyrics_earlier else R.string.lyrics_later)
+                                    })",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.primary,
+                                )
                             }
                         }
-                    } else null
 
-                    if (annotatedText != null) {
-                        Text(
-                            text = annotatedText,
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = 20.sp,
-                                lineHeight = 29.sp,
-                                textDirection = TextDirection.Content,
-                            ),
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .scale(scale)
-                                .then(
-                                    if (lyrics.synced && line.timeMs >= 0) {
-                                        Modifier.pointerInput(line.timeMs, lyrics.offsetMs) {
-                                             detectTapGestures { onSeek(lyrics.seekPositionFor(line)) }
-                                        }
-                                    } else Modifier,
-                                )
-                                .padding(vertical = 6.dp),
-                        )
-                    } else {
-                        Text(
-                            text = line.text,
-                            style = MaterialTheme.typography.bodyLarge.copy(
-                                fontSize = if (isActive) 20.sp else 17.sp,
-                                fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                lineHeight = if (isActive) 29.sp else 25.sp,
-                                textDirection = TextDirection.Content,
-                            ),
-                            color = lineColor,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .scale(scale)
-                                .then(
-                                    if (lyrics.synced && line.timeMs >= 0) {
-                                        Modifier.pointerInput(line.timeMs, lyrics.offsetMs) {
-                                            detectTapGestures { onSeek(lyrics.seekPositionFor(line)) }
-                                        }
-                                    } else Modifier,
-                                )
-                                .padding(vertical = 6.dp),
-                        )
-                    }
+                        Spacer(Modifier.height(4.dp))
 
-                    if (showTranslation && !line.translation.isNullOrBlank()) {
-                        Text(
-                            text = line.translation,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = if (isActive) 16.sp else 14.sp,
-                                fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
-                                lineHeight = if (isActive) 22.sp else 19.sp,
-                                textDirection = TextDirection.Content,
-                            ),
-                            color = if (isActive) colors.secondary else lineColor.copy(alpha = 0.65f),
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .scale(scale)
-                                .then(
-                                    if (lyrics.synced && line.timeMs >= 0) {
-                                        Modifier.pointerInput(line.timeMs, lyrics.offsetMs) {
-                                            detectTapGestures { onSeek(lyrics.seekPositionFor(line)) }
-                                        }
-                                    } else Modifier,
-                                )
-                                .padding(bottom = 6.dp),
+                        AuralisSlider(
+                            value = lyrics.offsetMs.toFloat(),
+                            onValueChange = { raw ->
+                                // Snap slider to clean 100ms increments across ±120s
+                                val snapped = ((raw / 100f).toInt() * 100L)
+                                    .coerceIn(SyncedLyrics.MIN_OFFSET_MS, SyncedLyrics.MAX_OFFSET_MS)
+                                onOffsetChange(snapped)
+                            },
+                            valueRange = SyncedLyrics.MIN_OFFSET_MS.toFloat()..SyncedLyrics.MAX_OFFSET_MS.toFloat(),
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
                         )
+
+                        // Large delay/advance controls (±10s, ±5s, ±1s, Reset)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            TextButton(onClick = { onOffsetChange(lyrics.offsetMs - 10_000L) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                Text("-10s", fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { onOffsetChange(lyrics.offsetMs - 5_000L) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                Text("-5s", fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { onOffsetChange(lyrics.offsetMs - 1_000L) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                Text("-1s", fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { onOffsetChange(0L) }, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)) {
+                                Text(stringResource(R.string.reset), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                            TextButton(onClick = { onOffsetChange(lyrics.offsetMs + 1_000L) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                Text("+1s", fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { onOffsetChange(lyrics.offsetMs + 5_000L) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                Text("+5s", fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { onOffsetChange(lyrics.offsetMs + 10_000L) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                Text("+10s", fontSize = 11.sp)
+                            }
+                        }
+
+                        // Fine sync controls (±500ms, ±100ms)
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            TextButton(onClick = { onOffsetChange(lyrics.offsetMs - 500L) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                Text("-500ms", fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { onOffsetChange(lyrics.offsetMs - 100L) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                Text("-100ms", fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { onOffsetChange(lyrics.offsetMs + 100L) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                Text("+100ms", fontSize = 11.sp)
+                            }
+                            TextButton(onClick = { onOffsetChange(lyrics.offsetMs + 500L) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)) {
+                                Text("+500ms", fontSize = 11.sp)
+                            }
+                        }
                     }
                 }
             }
-            AnimatedVisibility(
-                visible = lyrics.synced && !autoFollow && activeIndex >= 0,
-                modifier = Modifier.align(Alignment.BottomCenter).padding(20.dp),
-            ) {
-                androidx.compose.material3.FilledTonalButton(
-                    onClick = { autoFollow = true },
-                ) { Text(stringResource(R.string.return_to_current_line)) }
+
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 140.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    itemsIndexed(lyrics.lines, key = { i, line -> "$i:${line.timeMs}" }) { index, line ->
+                        val isActive = index == activeIndex
+                        val scale by animateFloatAsState(if (isActive) 1.035f else 1f, tween(80), label = "lyric_scale")
+                        val lineColor by animateColorAsState(
+                            when {
+                                isActive -> colors.primary
+                                index < activeIndex -> colors.onSurface.copy(alpha = 0.44f)
+                                else -> colors.onSurface.copy(alpha = 0.72f)
+                            },
+                            tween(80),
+                            label = "lyric_color",
+                        )
+
+                        val adjustedPos = smoothPositionMs - lyrics.offsetMs
+                        val annotatedText = if (isActive && line.hasWordTiming) {
+                            androidx.compose.ui.text.buildAnnotatedString {
+                                val words = line.words!!
+                                for (wIdx in words.indices) {
+                                    val word = words[wIdx]
+                                    val wordEnd = when {
+                                        word.endTimeMs > word.startTimeMs -> word.endTimeMs
+                                        wIdx + 1 < words.size -> words[wIdx + 1].startTimeMs
+                                        else -> word.startTimeMs + 2000L
+                                    }
+                                    val isWordCurrent = adjustedPos >= word.startTimeMs && adjustedPos < wordEnd
+                                    val isWordPassed = adjustedPos >= wordEnd
+                                    val wordColor = when {
+                                        isWordCurrent -> colors.primary
+                                        isWordPassed -> colors.primary.copy(alpha = 0.85f)
+                                        else -> colors.onSurface.copy(alpha = 0.40f)
+                                    }
+                                    val wordWeight = if (isWordCurrent) FontWeight.Bold else FontWeight.SemiBold
+                                    pushStyle(androidx.compose.ui.text.SpanStyle(color = wordColor, fontWeight = wordWeight))
+                                    append(word.text)
+                                    pop()
+                                }
+                            }
+                        } else null
+
+                        if (annotatedText != null) {
+                            Text(
+                                text = annotatedText,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = 20.sp,
+                                    lineHeight = 29.sp,
+                                    textDirection = TextDirection.Content,
+                                ),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .scale(scale)
+                                    .then(
+                                        if (lyrics.synced && line.timeMs >= 0) {
+                                            Modifier.pointerInput(line.timeMs, lyrics.offsetMs) {
+                                                detectTapGestures {
+                                                    onSeek(lyrics.seekPositionFor(line))
+                                                    autoFollow = true
+                                                }
+                                            }
+                                        } else Modifier,
+                                    )
+                                    .padding(vertical = 6.dp),
+                            )
+                        } else {
+                            Text(
+                                text = line.text,
+                                style = MaterialTheme.typography.bodyLarge.copy(
+                                    fontSize = if (isActive) 20.sp else 17.sp,
+                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                    lineHeight = if (isActive) 29.sp else 25.sp,
+                                    textDirection = TextDirection.Content,
+                                ),
+                                color = lineColor,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .scale(scale)
+                                    .then(
+                                        if (lyrics.synced && line.timeMs >= 0) {
+                                            Modifier.pointerInput(line.timeMs, lyrics.offsetMs) {
+                                                detectTapGestures {
+                                                    onSeek(lyrics.seekPositionFor(line))
+                                                    autoFollow = true
+                                                }
+                                            }
+                                        } else Modifier,
+                                    )
+                                    .padding(vertical = 6.dp),
+                            )
+                        }
+
+                        if (showTranslation && !line.translation.isNullOrBlank()) {
+                            Text(
+                                text = line.translation,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = if (isActive) 16.sp else 14.sp,
+                                    fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal,
+                                    lineHeight = if (isActive) 22.sp else 19.sp,
+                                    textDirection = TextDirection.Content,
+                                ),
+                                color = if (isActive) colors.secondary else lineColor.copy(alpha = 0.65f),
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .scale(scale)
+                                    .then(
+                                        if (lyrics.synced && line.timeMs >= 0) {
+                                            Modifier.pointerInput(line.timeMs, lyrics.offsetMs) {
+                                                detectTapGestures {
+                                                    onSeek(lyrics.seekPositionFor(line))
+                                                    autoFollow = true
+                                                }
+                                            }
+                                        } else Modifier,
+                                    )
+                                    .padding(bottom = 6.dp),
+                            )
+                        }
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = lyrics.synced && !autoFollow && activeIndex >= 0,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(20.dp),
+                ) {
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = { autoFollow = true },
+                    ) { Text(stringResource(R.string.return_to_current_line)) }
+                }
             }
         }
+    }
+}
+
+private fun formatOffsetShort(offsetMs: Long): String {
+    if (offsetMs == 0L) return "0 ms"
+    return if (kotlin.math.abs(offsetMs) >= 1000L) {
+        formatOffsetSeconds(offsetMs)
+    } else {
+        String.format(java.util.Locale.US, "%+d ms", offsetMs)
+    }
+}
+
+private fun formatOffsetSeconds(offsetMs: Long): String {
+    val sec = offsetMs / 1000.0
+    return if (offsetMs % 1000L == 0L) {
+        String.format(java.util.Locale.US, "%+ds", offsetMs / 1000L)
+    } else {
+        String.format(java.util.Locale.US, "%+.1fs", sec)
     }
 }
 
@@ -1359,6 +1504,7 @@ private fun VisualizerPage(
     track: Track?,
     lyricsState: LyricsUiState,
     positionMs: Long,
+    showTranslation: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val tokens = LocalAuralisTokens.current
@@ -1516,16 +1662,18 @@ private fun VisualizerPage(
                                 fontWeight = if (isInstrumentalTag) FontWeight.Medium else FontWeight.SemiBold,
                             )
                         }
-                        lyricWindow.current?.translation?.takeIf(String::isNotBlank)?.let { translation ->
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                translation,
-                                style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
-                                color = colors.secondary.copy(alpha = 0.90f),
-                                textAlign = TextAlign.Center,
-                                maxLines = 2,
-                                fontWeight = FontWeight.Normal,
-                            )
+                        if (showTranslation) {
+                            lyricWindow.current?.translation?.takeIf(String::isNotBlank)?.let { translation ->
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    translation,
+                                    style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
+                                    color = colors.secondary.copy(alpha = 0.90f),
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    fontWeight = FontWeight.Normal,
+                                )
+                            }
                         }
                         lyricWindow.next?.text?.takeIf(String::isNotBlank)?.let { nextLine ->
                             val nextTrimmed = nextLine.trim()

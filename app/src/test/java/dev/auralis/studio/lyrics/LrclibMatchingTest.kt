@@ -89,6 +89,38 @@ class LrclibMatchingTest {
             client.close()
         }
     }
+
+    @Test fun sameArtistDifferentSongWithMatchingDurationIsRejected() {
+        val client = LrclibClient()
+        try {
+            val wrongSong = LrclibTrack(1, "Completely Different Track", "Same Artist", "Album", 200.0, syncedLyrics = "[00:01.00]wrong lyrics")
+            val candidate = client.pickBestCandidate(listOf(wrongSong), "My Desired Song", "Same Artist", "Album", 200_000)
+            assertNull(candidate)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test fun arabicQueryHasPositiveTitleSimilarityWithLatinTransliteration() {
+        val client = LrclibClient()
+        try {
+            val sim = client.similarity("تملي معاك", "Tamally Maak")
+            assert(sim >= 0.75) { "Expected high Arabic->Latin similarity, got $sim" }
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test fun instrumentalPlaceholderRejectedForVocalQuery() {
+        val client = LrclibClient()
+        try {
+            val instrumental = LrclibTrack(1, "My Song", "Artist", "Album", 180.0, plainLyrics = "[Instrumental]")
+            val candidate = client.pickBestCandidate(listOf(instrumental), "My Song", "Artist", "Album", 180_000)
+            assertNull(candidate)
+        } finally {
+            client.close()
+        }
+    }
 }
 
 

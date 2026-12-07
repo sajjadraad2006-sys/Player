@@ -3,8 +3,10 @@ package dev.auralis.studio.lyrics
 import android.util.Log
 import dev.auralis.studio.core.model.LyricsLine
 import dev.auralis.studio.core.model.LyricsSource
+import dev.auralis.studio.core.model.LyricsWord
 import dev.auralis.studio.core.model.SyncedLyrics
 import dev.auralis.studio.core.model.Track
+import dev.auralis.studio.online.SearchNormalization
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
@@ -78,15 +80,18 @@ class YouTubeCaptionsClient {
 
     /**
      * Resolves synced lyrics from YouTube captions or video description for the given track.
+     * Translation is strictly opt-in ([translateToArabic] defaults to false).
      */
-    suspend fun resolve(track: Track, translateToArabic: Boolean = true): CaptionsResult? = withContext(Dispatchers.IO) {
+    suspend fun resolve(track: Track, translateToArabic: Boolean = false): CaptionsResult? = withContext(Dispatchers.IO) {
         try {
             val candidateVideoIds = collectCandidateVideoIds(track)
             if (candidateVideoIds.isEmpty()) return@withContext null
+            val preferArabic = LyricsMetadataNormalizer.isArabic(track.title) ||
+                LyricsMetadataNormalizer.isArabic(track.artist)
 
             for (videoId in candidateVideoIds) {
                 // 1. Try timed caption tracks (VISIONOS, ANDROID_VR, WEB)
-                val trackInfo = fetchCaptionTrackInfo(videoId)
+                val trackInfo = fetchCaptionTrackInfo(videoId, preferArabic = preferArabic)
                 if (trackInfo != null && trackInfo.baseUrl.isNotBlank()) {
                     val originalLines = fetchAndParseCaptions(trackInfo.baseUrl)
                     if (originalLines.isNotEmpty()) {
@@ -136,20 +141,21 @@ class YouTubeCaptionsClient {
                     }
                 }
 
-                // 2. Fallback: Extract full lyrics from video description (Official Arabic Music Videos)
-                val descLyrics = fetchLyricsFromDescription(videoId, track.durationMs)
-                if (descLyrics != null && descLyrics.isNotEmpty()) {
-                    val isAr = LyricsMetadataNormalizer.isArabic(descLyrics.first().text)
+                // 2. Fallback: Extract lyrics from video description (Official Music Videos)
+                val descResult = fetchLyricsFromDescription(videoId)
+                if (descResult != null && descResult.lines.isNotEmpty()) {
+                    val isAr = LyricsMetadataNormalizer.isArabic(descResult.lines.first().text)
                     val finalLines = if (translateToArabic && !isAr) {
-                        LyricsTranslator.translateLines(descLyrics, "ar")
+                        LyricsTranslator.translateLines(descResult.lines, "ar")
                     } else {
-                        descLyrics
+                        descResult.lines
                     }
-                    val lrc = toLrc(finalLines)
+                    // Never invent fake timestamps for plain description lyrics.
+                    val lrc = if (descResult.synced) toLrc(finalLines) else ""
                     val plain = finalLines.joinToString("\n") { it.text }
                     val syncedLyrics = SyncedLyrics(
                         lines = finalLines,
-                        synced = false,
+                        synced = descResult.synced,
                         source = LyricsSource.YOUTUBE_CAPTIONS,
                     )
                     return@withContext CaptionsResult(syncedLyrics, lrc, plain, videoId)
@@ -194,7 +200,7 @@ class YouTubeCaptionsClient {
         }.distinct()
 
         for (q in queries) {
-            val vids = searchInnertubeForVideoCandidates(q, track.durationMs)
+            val vids = searchInnertubeForVideoCandidates(q, track.durationMs, norm.title)
             for (v in vids) {
                 if (!candidates.contains(v)) candidates.add(v)
             }
@@ -204,21 +210,26 @@ class YouTubeCaptionsClient {
         return candidates.distinct()
     }
 
-    private suspend fun searchInnertubeForVideoCandidates(query: String, durationMs: Long): List<String> {
+    private suspend fun searchInnertubeForVideoCandidates(
+        query: String,
+        durationMs: Long,
+        expectedTitle: String = "",
+    ): List<String> {
         val results = mutableListOf<String>()
         try {
+            val isAr = LyricsMetadataNormalizer.isArabic(query)
             val payload = buildJsonObject {
                 putJsonObject("context") {
                     putJsonObject("client") {
                         put("clientName", "WEB")
                         put("clientVersion", "2.20240901.00.00")
-                        put("hl", "ar")
-                        put("gl", "IQ")
+                        put("hl", if (isAr) "ar" else "en")
+                        put("gl", if (isAr) "IQ" else "US")
                     }
                 }
                 put("query", query)
                 // Filter strictly to videos to eliminate channel cards
-                put("params", "EgIQAQ%3D%3D")
+                put("params", "EgIQAQ==")
             }
 
             val resp = client.post("https://www.youtube.com/youtubei/v1/search") {
@@ -245,12 +256,20 @@ class YouTubeCaptionsClient {
                 for (item in items) {
                     val videoRenderer = item.jsonObject["videoRenderer"]?.jsonObject ?: continue
                     val videoId = videoRenderer["videoId"]?.jsonPrimitive?.contentOrNull ?: continue
+                    val videoTitle = videoRenderer["title"]?.jsonObject?.get("runs")?.jsonArray
+                        ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+                        ?.joinToString("")
+                        ?: videoRenderer["title"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull.orEmpty()
                     val lengthText = videoRenderer["lengthText"]?.jsonObject
                         ?.get("simpleText")?.jsonPrimitive?.contentOrNull.orEmpty()
                     val videoDurationMs = parseClock(lengthText)
 
-                    // Generous duration match (up to 50 seconds variance or accept top result)
-                    if (durationMs <= 0 || videoDurationMs <= 0 || abs(durationMs - videoDurationMs) < 50_000L || results.isEmpty()) {
+                    val titleMatches = expectedTitle.isBlank() ||
+                        videoTitle.isBlank() ||
+                        SearchNormalization.matchRatio(videoTitle, expectedTitle) >= 0.45f
+                    val durationMatches = durationMs <= 0 || videoDurationMs <= 0 || abs(durationMs - videoDurationMs) < 50_000L
+
+                    if (titleMatches && (durationMatches || results.isEmpty())) {
                         results.add(videoId)
                         if (results.size >= 3) return results
                     }
@@ -260,7 +279,7 @@ class YouTubeCaptionsClient {
         return results
     }
 
-    private suspend fun fetchCaptionTrackInfo(videoId: String): CaptionTrackInfo? {
+    private suspend fun fetchCaptionTrackInfo(videoId: String, preferArabic: Boolean = false): CaptionTrackInfo? {
         // Priority 1: VISIONOS client (bypasses bot checks & exposes complete caption tracks including ASR)
         // Priority 2: ANDROID_VR
         // Priority 3: WEB
@@ -301,8 +320,8 @@ class YouTubeCaptionsClient {
                         putJsonObject("client") {
                             put("clientName", cfg.name)
                             put("clientVersion", cfg.version)
-                            put("hl", "ar")
-                            put("gl", "IQ")
+                            put("hl", if (preferArabic) "ar" else "en")
+                            put("gl", if (preferArabic) "IQ" else "US")
                             cfg.deviceMake?.let { put("deviceMake", it) }
                             cfg.deviceModel?.let { put("deviceModel", it) }
                             cfg.osName?.let { put("osName", it) }
@@ -327,29 +346,41 @@ class YouTubeCaptionsClient {
 
                 if (captions.isEmpty()) continue
 
-                var bestTrack: CaptionTrackInfo? = null
-                var foundArabic = false
-
-                for (item in captions) {
-                    val obj = item.jsonObject
-                    val baseUrl = obj["baseUrl"]?.jsonPrimitive?.contentOrNull ?: continue
-                    val lang = obj["languageCode"]?.jsonPrimitive?.contentOrNull.orEmpty()
-                    val isAr = lang.startsWith("ar", ignoreCase = true)
-
-                    if (isAr) {
-                        bestTrack = CaptionTrackInfo(baseUrl, lang, isArabic = true)
-                        foundArabic = true
-                        break
-                    } else if (!foundArabic && bestTrack == null) {
-                        bestTrack = CaptionTrackInfo(baseUrl, lang, isArabic = false)
-                    }
-                }
-
+                val bestTrack = selectBestCaptionTrack(captions, preferArabic)
                 if (bestTrack != null) return bestTrack
             } catch (_: Exception) {}
         }
 
         return null
+    }
+
+    internal fun selectBestCaptionTrack(captions: JsonArray, preferArabic: Boolean): CaptionTrackInfo? {
+        var best: CaptionTrackInfo? = null
+        var bestRank = Int.MIN_VALUE
+
+        for (item in captions) {
+            val obj = item.jsonObject
+            val baseUrl = obj["baseUrl"]?.jsonPrimitive?.contentOrNull ?: continue
+            val lang = obj["languageCode"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val kind = obj["kind"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val isAsr = kind.equals("asr", ignoreCase = true)
+            val isAr = lang.startsWith("ar", ignoreCase = true)
+            val isEn = lang.startsWith("en", ignoreCase = true)
+
+            val rank = (if (!isAsr) 100 else 0) +
+                when {
+                    preferArabic && isAr -> 50
+                    !preferArabic && isEn -> 30
+                    isAr -> 20
+                    isEn -> 10
+                    else -> 0
+                }
+            if (rank > bestRank) {
+                bestRank = rank
+                best = CaptionTrackInfo(baseUrl, lang, isArabic = isAr)
+            }
+        }
+        return best
     }
 
     private data class ClientConfig(
@@ -363,7 +394,9 @@ class YouTubeCaptionsClient {
         val osVersion: String? = null,
     )
 
-    private suspend fun fetchLyricsFromDescription(videoId: String, durationMs: Long): List<LyricsLine>? {
+    private data class DescriptionLyricsResult(val lines: List<LyricsLine>, val synced: Boolean)
+
+    private suspend fun fetchLyricsFromDescription(videoId: String): DescriptionLyricsResult? {
         return try {
             val payload = buildJsonObject {
                 put("videoId", videoId)
@@ -393,27 +426,43 @@ class YouTubeCaptionsClient {
             val rawLines = extractLyricsFromDescription(desc)
             if (rawLines.size < 4) return null
 
-            // Distribute lines across duration
-            val totalDuration = if (durationMs > 20_000L) durationMs else (rawLines.size * 6_000L)
-            val startTimeMs = 6_000L
-            val availableMs = (totalDuration - startTimeMs - 4_000L).coerceAtLeast(rawLines.size * 2_000L)
-            val stepMs = (availableMs / rawLines.size.coerceAtLeast(1)).coerceIn(2_000L, 8_000L)
-
-            rawLines.mapIndexed { idx, lineText ->
-                LyricsLine(
-                    timeMs = startTimeMs + (idx * stepMs),
-                    text = lineText,
-                )
+            // Check if description actually contains real timestamps on >= 4 lines
+            val timestampRe = Regex("""^\[?(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]?\s+(.+)$""")
+            val timedLines = rawLines.mapNotNull { line ->
+                timestampRe.matchEntire(line)?.let { m ->
+                    val min = m.groupValues[1].toLongOrNull() ?: return@let null
+                    val sec = m.groupValues[2].toLongOrNull() ?: return@let null
+                    val fracStr = m.groupValues[3]
+                    val fracMs = when (fracStr.length) {
+                        0 -> 0L
+                        1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
+                        2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
+                        else -> fracStr.take(3).toLongOrNull() ?: 0L
+                    }
+                    val text = m.groupValues[4].trim()
+                    if (text.isBlank() || sec >= 60L) null
+                    else LyricsLine(timeMs = (min * 60L + sec) * 1000L + fracMs, text = text)
+                }
             }
+            if (timedLines.size >= 4) {
+                return DescriptionLyricsResult(timedLines.sortedBy { it.timeMs }, synced = true)
+            }
+
+            // Plain description lyrics — keep timeMs = -1L and synced = false (never invent timestamps)
+            DescriptionLyricsResult(rawLines.map { LyricsLine(timeMs = -1L, text = it) }, synced = false)
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun extractLyricsFromDescription(description: String): List<String> {
+    internal fun extractLyricsFromDescription(description: String): List<String> {
+        val creditLineRe = Regex(
+            """^(?:كلمات\s*[:：]|الحان\s*[:：]|ألحان\s*[:：]|توزيع\s*[:：]|مكس|ماستر|اخراج|إخراج|غناء\s*[:：]|Directed\s+by|Produced\s+by|Written\s+by|Composed\s+by|Arranged\s+by|Mixed\s+by|Mastered\s+by)""",
+            RegexOption.IGNORE_CASE,
+        )
         val patterns = listOf(
             Regex("""(?:Lyrics|كلمات|الكلمات|كلمات الأغنية|كلمات اغنية|Song Lyrics)\s*[:|：|\-|–]?\s*\n+(.*?)(?=\n+\s*(?:Digital Stores|Digital Platforms|Listen & Download|Follow|للاستماع|منصة|لتحميل|اشترك|Subscribe|Connect|Produced|Directed|Social Media|Copyright|\(C\)|\xA9|http|\Z))""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
-            Regex("""(?:Lyrics|كلمات|الكلمات|كلمات الأغنية)\s*[:|：|\-|–]?\s*(.*?)(?=\n+\s*(?:Follow|اشترك|Subscribe|Copyright|\(C\)|\xA9|http|\Z))""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
+            Regex("""(?:Lyrics|كلمات|الكلمات|كلمات الأغنية)\s*[:|：|\-|–]?\s*\n?(.*?)(?=\n+\s*(?:Follow|اشترك|Subscribe|Copyright|\(C\)|\xA9|http|\Z))""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE)),
         )
         for (pat in patterns) {
             val m = pat.find(description)
@@ -424,6 +473,7 @@ class YouTubeCaptionsClient {
                     !line.startsWith("http", ignoreCase = true) &&
                     !line.startsWith("•") &&
                     !line.startsWith("#") &&
+                    !creditLineRe.containsMatchIn(line) &&
                     line.length in 2..150
                 }
                 if (valid.size >= 4) return valid
@@ -433,24 +483,44 @@ class YouTubeCaptionsClient {
     }
 
     private suspend fun fetchAndParseCaptions(captionUrl: String): List<LyricsLine> {
-        val url = when {
-            captionUrl.contains("fmt=") -> captionUrl
-            captionUrl.contains("?") -> "$captionUrl&fmt=json3"
-            else -> "$captionUrl?fmt=json3"
+        val candidateUrls = buildList {
+            if (captionUrl.contains("fmt=")) {
+                add(captionUrl)
+            } else {
+                val sep = if (captionUrl.contains("?")) "&" else "?"
+                add("${captionUrl}${sep}fmt=json3")
+                add(captionUrl)
+                add("${captionUrl}${sep}fmt=vtt")
+            }
         }
-        val resp = client.get(url)
-        if (!resp.status.isSuccess()) return emptyList()
-
-        val text = resp.bodyAsText()
-        if (text.isBlank()) return emptyList()
-
-        val jsonLines = parseJson3Captions(text)
-        if (jsonLines.isNotEmpty()) return jsonLines
-
-        return parseXmlCaptions(text)
+        for (url in candidateUrls) {
+            val resp = runCatching { client.get(url) }.getOrNull() ?: continue
+            if (!resp.status.isSuccess()) continue
+            val text = resp.bodyAsText()
+            if (text.isBlank()) continue
+            val parsed = parseCaptionsPayload(text)
+            if (parsed.isNotEmpty()) return parsed
+        }
+        return emptyList()
     }
 
-    private fun parseJson3Captions(jsonText: String): List<LyricsLine> {
+    internal fun parseCaptionsPayload(payload: String): List<LyricsLine> {
+        val trimmed = payload.trim()
+        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.startsWith("{")) {
+            val jsonLines = parseJson3Captions(trimmed)
+            if (jsonLines.isNotEmpty()) return jsonLines
+        }
+        if (trimmed.startsWith("WEBVTT", ignoreCase = true)) {
+            val vttLines = parseVttCaptions(trimmed)
+            if (vttLines.isNotEmpty()) return vttLines
+        }
+        val xmlLines = parseXmlCaptions(trimmed)
+        if (xmlLines.isNotEmpty()) return xmlLines
+        return parseVttCaptions(trimmed)
+    }
+
+    internal fun parseJson3Captions(jsonText: String): List<LyricsLine> {
         return try {
             val root = json.parseToJsonElement(jsonText).jsonObject
             val events = root["events"]?.jsonArray ?: return emptyList()
@@ -462,14 +532,32 @@ class YouTubeCaptionsClient {
                 val segs = obj["segs"]?.jsonArray ?: continue
 
                 val sb = StringBuilder()
+                val rawWords = mutableListOf<LyricsWord>()
+                var explicitOffsets = 0
                 for (seg in segs) {
-                    val s = seg.jsonObject["utf8"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val segObj = seg.jsonObject
+                    val s = segObj["utf8"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     sb.append(s)
+                    val offsetMs = segObj["tOffsetMs"]?.jsonPrimitive?.longOrNull
+                    val cleanedSeg = cleanCaptionLine(s)
+                    if (offsetMs != null && cleanedSeg.isNotBlank()) {
+                        explicitOffsets++
+                        rawWords.add(LyricsWord(startTimeMs = timeMs + offsetMs, endTimeMs = -1L, text = "$cleanedSeg "))
+                    }
                 }
 
                 val lineText = cleanCaptionLine(sb.toString())
                 if (lineText.isNotBlank()) {
-                    lines.add(LyricsLine(timeMs = timeMs, text = lineText))
+                    val prev = lines.lastOrNull()
+                    if (prev != null && prev.text == lineText && abs(prev.timeMs - timeMs) < 300L) {
+                        continue
+                    }
+                    val words = if (explicitOffsets >= 2) {
+                        rawWords.mapIndexed { idx, w ->
+                            if (idx == rawWords.lastIndex) w.copy(text = w.text.trimEnd()) else w
+                        }
+                    } else null
+                    lines.add(LyricsLine(timeMs = timeMs, text = lineText, words = words))
                 }
             }
             lines
@@ -478,39 +566,121 @@ class YouTubeCaptionsClient {
         }
     }
 
-    private fun parseXmlCaptions(xmlText: String): List<LyricsLine> {
-        val regex = Regex("""<text start="([\d.]+)"(?: dur="([\d.]+)")?[^>]*>([^<]+)</text>""")
-        val matches = regex.findAll(xmlText)
+    internal fun parseXmlCaptions(xmlText: String): List<LyricsLine> {
         val lines = mutableListOf<LyricsLine>()
 
-        for (m in matches) {
+        // 1. Standard timedtext XML: <text start="1.23" dur="2.0">...</text>
+        val textRegex = Regex("""<text\s+[^>]*start="([\d.]+)"[^>]*>(.*?)</text>""", RegexOption.DOT_MATCHES_ALL)
+        for (m in textRegex.findAll(xmlText)) {
             val startSec = m.groupValues[1].toDoubleOrNull() ?: continue
-            val rawContent = m.groupValues[3]
-            val decoded = decodeXmlEntities(rawContent)
-            val lineText = cleanCaptionLine(decoded)
+            val rawContent = m.groupValues[2].replace(Regex("<[^>]+>"), " ")
+            val lineText = cleanCaptionLine(decodeXmlEntities(rawContent))
             if (lineText.isNotBlank()) {
                 lines.add(LyricsLine(timeMs = (startSec * 1000).toLong(), text = lineText))
+            }
+        }
+        if (lines.isNotEmpty()) return lines
+
+        // 2. YouTube SRV3 timedtext XML: <p t="1234" d="2000"><s>word</s>...</p>
+        val pRegex = Regex("""<p\s+[^>]*t="(\d+)"[^>]*>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
+        val sRegex = Regex("""<s(?:\s+[^>]*t="(\d+)")?[^>]*>(.*?)</s>""", RegexOption.DOT_MATCHES_ALL)
+        for (m in pRegex.findAll(xmlText)) {
+            val startMs = m.groupValues[1].toLongOrNull() ?: continue
+            val inner = m.groupValues[2]
+            val sMatches = sRegex.findAll(inner).toList()
+            val words = mutableListOf<LyricsWord>()
+            val lineText = if (sMatches.isNotEmpty()) {
+                val sb = StringBuilder()
+                for (sm in sMatches) {
+                    val wordOffset = sm.groupValues[1].toLongOrNull()
+                    val segDecoded = decodeXmlEntities(sm.groupValues[2].replace(Regex("<[^>]+>"), ""))
+                    sb.append(segDecoded)
+                    val segClean = cleanCaptionLine(segDecoded)
+                    if (wordOffset != null && segClean.isNotBlank()) {
+                        words.add(LyricsWord(startTimeMs = startMs + wordOffset, endTimeMs = -1L, text = "$segClean "))
+                    }
+                }
+                cleanCaptionLine(sb.toString())
+            } else {
+                cleanCaptionLine(decodeXmlEntities(inner.replace(Regex("<[^>]+>"), " ")))
+            }
+            if (lineText.isNotBlank()) {
+                val finalWords = if (words.size >= 2) {
+                    words.mapIndexed { idx, w -> if (idx == words.lastIndex) w.copy(text = w.text.trimEnd()) else w }
+                } else null
+                lines.add(LyricsLine(timeMs = startMs, text = lineText, words = finalWords))
             }
         }
         return lines
     }
 
+    internal fun parseVttCaptions(vttText: String): List<LyricsLine> {
+        val cueTimeRe = Regex("""^(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})\s+-->\s+.*$""")
+        val lines = mutableListOf<LyricsLine>()
+        var currentTimeMs = -1L
+        val currentText = StringBuilder()
+
+        fun flushCue() {
+            if (currentTimeMs >= 0L) {
+                val cleaned = cleanCaptionLine(decodeXmlEntities(currentText.toString().replace(Regex("<[^>]+>"), "")))
+                if (cleaned.isNotBlank()) {
+                    val prev = lines.lastOrNull()
+                    if (prev == null || prev.text != cleaned) {
+                        lines.add(LyricsLine(timeMs = currentTimeMs, text = cleaned))
+                    }
+                }
+            }
+            currentTimeMs = -1L
+            currentText.setLength(0)
+        }
+
+        for (rawLine in vttText.removePrefix("\uFEFF").lines()) {
+            val line = rawLine.trim()
+            if (line.isEmpty()) {
+                flushCue()
+                continue
+            }
+            val cueMatch = cueTimeRe.matchEntire(line)
+            if (cueMatch != null) {
+                flushCue()
+                val h = cueMatch.groupValues[1].toLongOrNull() ?: 0L
+                val m = cueMatch.groupValues[2].toLongOrNull() ?: 0L
+                val s = cueMatch.groupValues[3].toLongOrNull() ?: 0L
+                val ms = cueMatch.groupValues[4].toLongOrNull() ?: 0L
+                currentTimeMs = ((h * 3600L + m * 60L + s) * 1000L) + ms
+            } else if (currentTimeMs >= 0L && !line.startsWith("NOTE", ignoreCase = true)) {
+                if (currentText.isNotEmpty()) currentText.append(' ')
+                currentText.append(line)
+            }
+        }
+        flushCue()
+        return lines
+    }
+
     private fun cleanCaptionLine(raw: String): String {
         var s = raw.replace("\n", " ").trim()
-        val noiseTags = listOf("[موسيقى]", "[Music]", "[موسيقي]", "♪", "♫", "[Applause]", "[تصفيق]")
+        val noiseTags = listOf("[موسيقى]", "[Music]", "[موسيقي]", "♪", "♫", "[Applause]", "[تصفيق]", "(Music)", "(موسيقى)")
         for (noise in noiseTags) {
-            s = s.replace(noise, "")
+            s = s.replace(noise, "", ignoreCase = true)
         }
         return s.replace(Regex("\\s{2,}"), " ").trim()
     }
 
     private fun decodeXmlEntities(input: String): String {
-        return input.replace("&amp;", "&")
+        var out = input.replace("&amp;", "&")
             .replace("&lt;", "<")
             .replace("&gt;", ">")
             .replace("&quot;", "\"")
             .replace("&#39;", "'")
             .replace("&apos;", "'")
+            .replace("&nbsp;", " ")
+        out = Regex("""&#(\d+);""").replace(out) { m ->
+            m.groupValues[1].toIntOrNull()?.toChar()?.toString() ?: m.value
+        }
+        out = Regex("""&#x([0-9a-fA-F]+);""").replace(out) { m ->
+            m.groupValues[1].toIntOrNull(16)?.toChar()?.toString() ?: m.value
+        }
+        return out
     }
 
     private fun parseClock(clock: String): Long {

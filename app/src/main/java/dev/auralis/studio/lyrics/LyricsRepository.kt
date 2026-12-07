@@ -102,21 +102,24 @@ class LyricsRepository(
         // Cache entries fetched under an older matching algorithm (or against
         // preview-duration metadata) are treated as stale and re-evaluated.
         // Manual selections and imports never reach this branch (returned above).
-        val cached = dao.getLyrics(track.uri) ?: dao.getLyrics(identityKey)
-        if (cached != null && isCacheValid(cached)) {
-            val staleFromOldMatcher = cached.lastValidatedAt < MATCHER_EPOCH_MS ||
-                (cached.trackDurationMs > 0 && cached.trackDurationMs < MIN_FULL_TRACK_MS_FOR_MATCHING)
-            if (!staleFromOldMatcher) {
-                Log.d(TAG, "Using cached LRCLIB lyrics for ${track.title}")
-                return@withContext postProcess(parseCachedEntity(cached))
+        // When forceRefresh is true (user tapped Retry or Manual Search), bypass auto-cache.
+        if (!forceRefresh) {
+            val cached = dao.getLyrics(track.uri) ?: dao.getLyrics(identityKey)
+            if (cached != null && isCacheValid(cached)) {
+                val staleFromOldMatcher = cached.lastValidatedAt < MATCHER_EPOCH_MS ||
+                    (cached.trackDurationMs > 0 && cached.trackDurationMs < MIN_FULL_TRACK_MS_FOR_MATCHING)
+                if (!staleFromOldMatcher) {
+                    Log.d(TAG, "Using cached lyrics for ${track.title}")
+                    return@withContext postProcess(parseCachedEntity(cached))
+                }
+                Log.d(TAG, "Discarding stale low-confidence lyrics cache for ${track.title}")
+                dao.clearAutoCache(track.uri)
             }
-            Log.d(TAG, "Discarding stale low-confidence lyrics cache for ${track.title}")
-            dao.clearAutoCache(track.uri)
         }
 
         val missKey = track.uri.ifBlank { "${track.title}|${track.artist}|${track.durationMs}" }
         if (forceRefresh) {
-            negativeCache.edit().remove(missKey).apply()
+            negativeCache.edit().remove(missKey).remove(identityKey).apply()
         } else {
             val lastMiss = negativeCache.getLong(missKey, 0L)
             if (System.currentTimeMillis() - lastMiss < NEGATIVE_CACHE_MS) {
@@ -129,19 +132,33 @@ class LyricsRepository(
 
         // ── Step 5: Network lookup via LRCLIB ─────────────────────────────
         // Metadata confidence hierarchy: a preview-length duration (<45 s) or
-        // placeholder artist ("Music", "Lyrune", "Unknown") must never reach
+        // placeholder artist/album ("Music", "Lyrune", "YouTube", "Unknown") must never reach
         // LRCLIB as high-confidence metadata — it poisons exact lookups.
         val lookupDurationMs = if (track.durationMs in 1 until MIN_FULL_TRACK_MS_FOR_MATCHING) 0L else track.durationMs
         val lookupArtist = LyricsMetadataNormalizer.artist(track.artist)
             .takeUnless { it.isBlank() || it.equals("Music", true) || it.equals("Lyrune", true) }
             .orEmpty()
+        val lookupAlbum = sanitizeAlbum(track.album)
         try {
-            val result = lrclib.resolve(
-                title     = track.title,
-                artist    = lookupArtist,
-                album     = track.album,
+            var result = lrclib.resolve(
+                title      = track.title,
+                artist     = lookupArtist,
+                album      = lookupAlbum,
                 durationMs = lookupDurationMs,
             )
+            // Relaxed fallback: YouTube uploaders/channels often don't match the singer name;
+            // when duration is known, allow title + duration matching without the uploader name.
+            if (result == null && lookupArtist.isNotBlank() && lookupDurationMs > 0 && !lrclib.lastLookupWasRateLimited) {
+                val cleanTitle = LyricsMetadataNormalizer.normalize(track.title, lookupArtist).title
+                if (cleanTitle.length >= 3) {
+                    result = lrclib.search(
+                        title = cleanTitle,
+                        artist = "",
+                        album = "",
+                        durationMs = lookupDurationMs,
+                    )
+                }
+            }
             if (result != null) {
                 val entity = LyricsCacheEntity(
                     trackUri       = track.uri,
@@ -156,7 +173,7 @@ class LyricsRepository(
                 )
                 dao.clearAutoCache(track.uri)
                 dao.upsertLyrics(entity)
-                negativeCache.edit().remove(missKey).apply()
+                negativeCache.edit().remove(missKey).remove(identityKey).apply()
                 return@withContext postProcess(parseCachedEntity(entity))
             }
         } catch (e: CancellationException) {
@@ -340,22 +357,23 @@ class LyricsRepository(
     /** Searches for candidate lyrics from online provider for manual selection. */
     suspend fun searchCandidates(track: Track): List<LrclibTrack> = withContext(Dispatchers.IO) {
         if (!isNetworkAvailable()) return@withContext emptyList()
-        val cleanTitle = LyricsMetadataNormalizer.title(track.title)
-        val cleanArtist = LyricsMetadataNormalizer.artist(track.artist)
-        val lrclibList = lrclib.searchCandidates(cleanTitle, cleanArtist, track.album, track.durationMs)
+        val norm = LyricsMetadataNormalizer.normalize(track.title, track.artist)
+        val lookupDurationMs = if (track.durationMs in 1 until MIN_FULL_TRACK_MS_FOR_MATCHING) 0L else track.durationMs
+        val lookupAlbum = sanitizeAlbum(track.album)
+        val lrclibList = lrclib.searchCandidates(norm.title, norm.artist, lookupAlbum, lookupDurationMs)
         val resultList = mutableListOf<LrclibTrack>()
         resultList.addAll(lrclibList)
 
-        // If candidates are sparse or track is in Arabic, add YouTube Captions candidate
+        // If candidates are sparse or track is in Arabic, add YouTube Captions candidate (never auto-translated)
         if (resultList.size < 5 || LyricsMetadataNormalizer.isArabic(track.title)) {
             try {
-                val yt = youtubeCaptions.resolve(track)
+                val yt = youtubeCaptions.resolve(track, translateToArabic = false)
                 if (yt != null) {
                     val candidate = LrclibTrack(
                         id = -999L,
                         trackName = track.title,
                         artistName = if (track.artist.isNotBlank()) "${track.artist} (YouTube Captions)" else "YouTube Captions",
-                        albumName = "Auto-Synced",
+                        albumName = if (yt.lyrics.synced) "YouTube Synced" else "YouTube Description",
                         duration = track.durationMs / 1000.0,
                         syncedLyrics = yt.lrcText,
                         plainLyrics = yt.plainText,
@@ -396,13 +414,23 @@ class LyricsRepository(
 
     /** Persists playback correction separately from downloaded/embedded source text. */
     suspend fun updateOffset(track: Track, offsetMs: Long) {
-        val safeOffset = offsetMs.coerceIn(-30_000L, 30_000L)
+        val safeOffset = offsetMs.coerceIn(SyncedLyrics.MIN_OFFSET_MS, SyncedLyrics.MAX_OFFSET_MS)
         offsetStore.edit().putLong(offsetKey(track), safeOffset).apply()
         dao.getLyrics(track.uri)?.let { dao.updateOffset(it.id, safeOffset) }
     }
 
     private fun applyStoredOffset(track: Track, lyrics: SyncedLyrics): SyncedLyrics =
-        lyrics.copy(offsetMs = offsetStore.getLong(offsetKey(track), lyrics.offsetMs).coerceIn(-30_000L, 30_000L))
+        lyrics.copy(
+            offsetMs = offsetStore.getLong(offsetKey(track), lyrics.offsetMs)
+                .coerceIn(SyncedLyrics.MIN_OFFSET_MS, SyncedLyrics.MAX_OFFSET_MS),
+        )
+
+    private fun sanitizeAlbum(album: String): String {
+        val trimmed = album.trim()
+        if (trimmed.isBlank()) return ""
+        val ignored = setOf("youtube", "youtube music", "unknown", "unknown album", "<unknown>", "download", "downloads", "music", "lyrune", "single")
+        return if (trimmed.lowercase() in ignored) "" else trimmed
+    }
 
     private fun offsetKey(track: Track): String =
         if (track.uri.isNotBlank() && !track.uri.startsWith("http")) track.uri

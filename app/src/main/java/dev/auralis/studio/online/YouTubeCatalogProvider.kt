@@ -256,67 +256,94 @@ open class YouTubeCatalogProvider(
         }
     }
 
+    private class InnerTubeHttpException(val statusCode: Int) : RuntimeException("InnerTube HTTP $statusCode")
+
     suspend fun searchWeb(query: String, page: Int = 0): ProviderResult<List<OnlineTrack>> {
+        val trimmedQuery = query.trim()
+        var innerTubeFailure: ProviderResult<List<OnlineTrack>>? = null
+
         // 1. First priority: Direct official InnerTube Web endpoint (pure JSON, resilient against consent walls)
         try {
-            val innerTubeTracks = searchInnerTube(query, page)
+            val innerTubeTracks = searchInnerTube(trimmedQuery, page)
             if (innerTubeTracks.isNotEmpty()) {
                 return ProviderResult.Success(innerTubeTracks)
             }
         } catch (ce: CancellationException) {
             throw ce
+        } catch (he: InnerTubeHttpException) {
+            innerTubeFailure = when (he.statusCode) {
+                HttpStatusCode.TooManyRequests.value -> ProviderResult.RateLimited
+                HttpStatusCode.Forbidden.value, HttpStatusCode.Unauthorized.value -> ProviderResult.Unauthorized
+                else -> ProviderResult.Error("YouTube InnerTube returned HTTP ${he.statusCode}", he.statusCode)
+            }
+            Log.w(TAG, "InnerTube HTTP ${he.statusCode}, trying HTML fallback")
         } catch (e: Exception) {
+            innerTubeFailure = ProviderResult.Error(e.message ?: "InnerTube search failed")
             Log.w(TAG, "InnerTube search attempt fallback to HTML: ${e.message}")
         }
 
         // 2. Fallback to HTML results scraping with consent bypass cookies (for page 0)
         if (page > 0) {
-            return ProviderResult.Success(emptyList())
+            return innerTubeFailure ?: ProviderResult.Success(emptyList())
         }
         return try {
             val response = client.get("https://www.youtube.com/results") {
-                parameter("search_query", query)
+                parameter("search_query", trimmedQuery)
                 headers.append("Cookie", "CONSENT=YES+1; SOCS=CAESEwgDEgk2MTQyNjcyMjAaAmVuIAEaBgiA_LyaBg")
             }
+            if (response.status == HttpStatusCode.TooManyRequests) {
+                return ProviderResult.RateLimited
+            }
             if (response.status.value !in 200..299) {
-                return ProviderResult.Error("YouTube web search returned HTTP ${response.status.value}", response.status.value)
+                return innerTubeFailure ?: ProviderResult.Error("YouTube web search returned HTTP ${response.status.value}", response.status.value)
             }
             val html = response.bodyAsText()
             val tracks = parseYtInitialDataHtml(html)
-            ProviderResult.Success(tracks)
+            if (tracks.isEmpty() && innerTubeFailure != null) {
+                innerTubeFailure
+            } else {
+                ProviderResult.Success(tracks)
+            }
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
             Log.w(TAG, "YouTube web search failed: ${e.message}")
-            ProviderResult.Error(e.message ?: "YouTube search failed")
+            innerTubeFailure ?: ProviderResult.Error(e.message ?: "YouTube search failed")
         }
     }
 
     private suspend fun searchInnerTube(query: String, page: Int = 0): List<OnlineTrack> {
         val continuationToken = if (page > 0) {
-            innerTubeContinuationTokens["$query:${page - 1}"] ?: run {
-                searchInnerTube(query, 0)
-                innerTubeContinuationTokens["$query:${page - 1}"]
+            var token = innerTubeContinuationTokens["$query:${page - 1}"]
+            if (token == null) {
+                for (p in 0 until page) {
+                    if (!innerTubeContinuationTokens.containsKey("$query:$p")) {
+                        searchInnerTube(query, p)
+                    }
+                }
+                token = innerTubeContinuationTokens["$query:${page - 1}"]
             }
+            token
         } else null
 
         if (page > 0 && continuationToken == null) return emptyList()
 
+        val isArabicQuery = query.any { it in '\u0600'..'\u06FF' }
         val payload = buildJsonObject {
             putJsonObject("context") {
                 putJsonObject("client") {
                     put("clientName", "WEB")
                     put("clientVersion", "2.20240901.00.00")
-                    put("hl", "ar")
-                    put("gl", "IQ")
+                    put("hl", if (isArabicQuery) "ar" else "en")
+                    put("gl", if (isArabicQuery) "IQ" else "US")
                 }
             }
             if (continuationToken != null) {
                 put("continuation", continuationToken)
             } else {
                 put("query", query)
-                // Filter strictly to VIDEOS (EgIQAQ%3D%3D is the InnerTube protobuf filter for type=video, preventing channel cards)
-                put("params", "EgIQAQ%3D%3D")
+                // Filter strictly to VIDEOS (EgIQAQ== is the InnerTube protobuf filter for type=video, preventing channel cards)
+                put("params", "EgIQAQ==")
             }
         }
 
@@ -327,7 +354,9 @@ open class YouTubeCatalogProvider(
             header("X-YouTube-Client-Version", "2.20240901.00.00")
         }
 
-        if (response.status.value !in 200..299) return emptyList()
+        if (response.status.value !in 200..299) {
+            throw InnerTubeHttpException(response.status.value)
+        }
         val text = response.bodyAsText()
         val jsonElement = runCatching { jsonFormat.parseToJsonElement(text) }.getOrNull() ?: return emptyList()
         val tracks = extractTracksFromJsonElement(jsonElement)
@@ -394,17 +423,18 @@ open class YouTubeCatalogProvider(
         if (trimmed.isBlank()) return ProviderResult.Success(emptyList())
 
         return try {
+            val isArabicQuery = trimmed.any { it in '\u0600'..'\u06FF' }
             val payload = buildJsonObject {
                 putJsonObject("context") {
                     putJsonObject("client") {
                         put("clientName", "WEB")
                         put("clientVersion", "2.20240901.00.00")
-                        put("hl", "ar")
-                        put("gl", "IQ")
+                        put("hl", if (isArabicQuery) "ar" else "en")
+                        put("gl", if (isArabicQuery) "IQ" else "US")
                     }
                 }
                 put("query", trimmed)
-                put("params", "EgIQAw%3D%3D")
+                put("params", "EgIQAw==")
             }
 
             val response = client.post("https://www.youtube.com/youtubei/v1/search") {
@@ -550,14 +580,17 @@ open class YouTubeCatalogProvider(
                             ?: element["compactVideoRenderer"]?.jsonObject
                             ?: element["playlistPanelVideoRenderer"]?.jsonObject
                             ?: element["playlistVideoRenderer"]?.jsonObject
+                            ?: element["gridVideoRenderer"]?.jsonObject
+                            ?: element["videoWithContextRenderer"]?.jsonObject
                         if (vr != null) {
                             val videoId = vr["videoId"]?.jsonPrimitive?.contentOrNull
                             if (!videoId.isNullOrBlank() && seenIds.add(videoId)) {
-                                val runsTitle = vr["title"]?.jsonObject?.get("runs")?.jsonArray
+                                val titleObj = vr["title"]?.jsonObject ?: vr["headline"]?.jsonObject
+                                val runsTitle = titleObj?.get("runs")?.jsonArray
                                     ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
                                     ?.joinToString("")
                                 val title = runsTitle?.takeIf { it.isNotBlank() }
-                                    ?: vr["title"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull
+                                    ?: titleObj?.get("simpleText")?.jsonPrimitive?.contentOrNull
                                     ?: "Unknown Title"
 
                                 val runsChannel = vr["ownerText"]?.jsonObject?.get("runs")?.jsonArray

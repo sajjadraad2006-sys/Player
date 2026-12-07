@@ -245,8 +245,11 @@ object CanonicalSearchRanker {
             .map { it.first }
     }
 
+    private val NON_SONG_PENALTY_TERMS = listOf("reaction", "interview", "trailer", "behind the scenes", "unboxing", "podcast")
+
     private fun score(recording: CanonicalRecording, normQuery: String): Int {
-        val normTitle = SearchNormalization.normalize(recording.title)
+        val cleanedTitle = dev.auralis.studio.lyrics.LyricsMetadataNormalizer.title(recording.title)
+        val normTitle = SearchNormalization.normalize(cleanedTitle.ifBlank { recording.title })
         val normArtist = SearchNormalization.normalize(recording.artist)
         val normAlbum = SearchNormalization.normalize(recording.album)
 
@@ -266,17 +269,36 @@ object CanonicalSearchRanker {
 
         // Cross-field multi-token match (Artist + Title or Title + Artist)
         val queryWords = normQuery.split(' ').filter { it.isNotBlank() }
+        val titleTokens = normTitle.split(' ').filter { it.isNotBlank() }
+        val artistTokens = normArtist.split(' ').filter { it.isNotBlank() }
         if (queryWords.size > 1) {
             val combinedArtistTitle = "$normArtist $normTitle"
             val combinedTitleArtist = "$normTitle $normArtist"
             if (combinedArtistTitle.contains(normQuery) || combinedTitleArtist.contains(normQuery)) {
                 score += 7_000
+            } else {
+                val combinedTokens = titleTokens + artistTokens
+                val allAcrossFields = queryWords.all { qWord ->
+                    val qc = SearchNormalization.stripArabicPrefixes(qWord)
+                    combinedTokens.any { token ->
+                        val tc = SearchNormalization.stripArabicPrefixes(token)
+                        token == qWord || tc == qc ||
+                            (qWord.length >= 3 && token.length >= 3 && (token.contains(qWord) || qWord.contains(token)))
+                    }
+                }
+                if (allAcrossFields) score += 4_500
             }
         }
 
         // Individual title word match bonus so video title always outranks channel name
-        val titleTokens = normTitle.split(' ').filter { it.isNotBlank() }
-        val matchedTitleTokens = queryWords.count { qWord -> titleTokens.any { tWord -> tWord.contains(qWord) || qWord.contains(tWord) } }
+        val matchedTitleTokens = queryWords.count { qWord ->
+            val qc = SearchNormalization.stripArabicPrefixes(qWord)
+            titleTokens.any { tWord ->
+                val tc = SearchNormalization.stripArabicPrefixes(tWord)
+                tWord == qWord || tc == qc ||
+                    (qWord.length >= 3 && tWord.length >= 3 && (tWord.contains(qWord) || qWord.contains(tWord)))
+            }
+        }
         if (matchedTitleTokens > 0) {
             score += matchedTitleTokens * 1_200
         }
@@ -292,6 +314,8 @@ object CanonicalSearchRanker {
                 score += 300
             } else if (artistRatio >= 1.0f) {
                 score += 250
+            } else if (dev.auralis.studio.lyrics.LyricsMetadataNormalizer.areArtistsEquivalent(recording.artist, normQuery)) {
+                score += 700
             }
         }
 
@@ -304,7 +328,16 @@ object CanonicalSearchRanker {
             }
         }
 
-        // 4. Source capability bonus
+        // 4. Demote obvious non-song clutter unless explicitly searched
+        val rawLower = recording.title.lowercase()
+        for (term in NON_SONG_PENALTY_TERMS) {
+            if (rawLower.contains(term) && !normQuery.contains(term)) {
+                score -= 400
+                break
+            }
+        }
+
+        // 5. Source capability bonus
         if (recording.isLocal) score += 50
         if (recording.isPlayable) score += 30
         if (recording.isDownloadable) score += 20

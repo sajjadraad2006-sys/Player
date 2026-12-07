@@ -43,22 +43,45 @@ object EmbeddedLyricsReader {
         return null
     }
 
+    private val SYNCED_TAG_RE = Regex("\\[\\d{1,3}:\\d{2}(?:[.:]\\d{1,3})?\\]")
+
     internal fun parse(metadata: Metadata): String? {
         var plain: String? = null
         for (index in 0 until metadata.length()) {
             val entry = metadata[index]
             when (entry) {
                 is VorbisComment -> if (entry.key.equals("SYNCEDLYRICS", true) || entry.key.equals("LYRICS", true)) {
-                    if (entry.value.contains(Regex("\\[\\d{1,3}:\\d{2}"))) return entry.value
-                    plain = plain ?: entry.value
-                } else if (entry.key.equals("UNSYNCEDLYRICS", true)) plain = plain ?: entry.value
-                is TextInformationFrame -> if (entry.description?.contains("LYRICS", true) == true) {
-                    plain = plain ?: entry.values.firstOrNull()
+                    if (SYNCED_TAG_RE.containsMatchIn(entry.value)) return entry.value
+                    plain = plain ?: entry.value.takeIf(String::isNotBlank)
+                } else if (entry.key.equals("UNSYNCEDLYRICS", true)) {
+                    plain = plain ?: entry.value.takeIf(String::isNotBlank)
                 }
-                is CommentFrame -> if (entry.description.contains("LYRICS", true)) plain = plain ?: entry.text
-                is BinaryFrame -> when (entry.id) {
+                is TextInformationFrame -> {
+                    val isLyricsFrame = entry.id.equals("USLT", true) ||
+                        entry.id.equals("LYRICS", true) ||
+                        entry.id.equals("\u00A9lyr", true) ||
+                        entry.description?.contains("LYRICS", true) == true
+                    if (isLyricsFrame) {
+                        val value = entry.values.firstOrNull { it.isNotBlank() }
+                        if (value != null) {
+                            if (SYNCED_TAG_RE.containsMatchIn(value)) return value
+                            plain = plain ?: value
+                        }
+                    }
+                }
+                is CommentFrame -> {
+                    val isLyricsComment = entry.id.equals("USLT", true) || entry.description.contains("LYRICS", true)
+                    if (isLyricsComment && entry.text.isNotBlank()) {
+                        if (SYNCED_TAG_RE.containsMatchIn(entry.text)) return entry.text
+                        plain = plain ?: entry.text
+                    }
+                }
+                is BinaryFrame -> when (entry.id.uppercase()) {
                     "SYLT" -> parseSylt(entry.data)?.let { return it }
-                    "USLT" -> plain = plain ?: parseUslt(entry.data)
+                    "USLT" -> parseUslt(entry.data)?.let { text ->
+                        if (SYNCED_TAG_RE.containsMatchIn(text)) return text
+                        plain = plain ?: text
+                    }
                 }
             }
         }

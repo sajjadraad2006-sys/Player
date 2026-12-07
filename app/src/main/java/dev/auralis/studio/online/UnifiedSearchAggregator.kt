@@ -183,7 +183,9 @@ class UnifiedSearchAggregator(
                         when (outcome) {
                             is ProviderResult.Success -> {
                                 val sources = outcome.data.map(OnlineTrack::toRecordingSource)
-                                putProviderCache(provider.id, trimmed, page, sources)
+                                if (sources.isNotEmpty()) {
+                                    putProviderCache(provider.id, trimmed, page, sources)
+                                }
                                 eventChannel.send(DiscoveryEvent.Sources(provider.id, sources))
                             }
                             ProviderResult.NetworkUnavailable -> eventChannel.send(DiscoveryEvent.Failure(provider.id, ProviderFailure(provider.id, FailureReason.NETWORK)))

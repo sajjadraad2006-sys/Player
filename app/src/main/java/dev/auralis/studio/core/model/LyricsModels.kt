@@ -55,6 +55,8 @@ data class SyncedLyrics(
     val offsetMs: Long = 0L,
 ) {
     companion object {
+        const val MIN_OFFSET_MS = -120_000L
+        const val MAX_OFFSET_MS = 120_000L
         val EMPTY = SyncedLyrics(emptyList(), synced = false, source = LyricsSource.EMBEDDED)
     }
 

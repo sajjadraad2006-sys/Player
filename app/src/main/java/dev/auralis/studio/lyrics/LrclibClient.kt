@@ -99,6 +99,7 @@ class LrclibClient {
         }
 
         val variations = LyricsMetadataNormalizer.searchVariations(cleanTitle, cleanArtist)
+        val trustedAlbum = sanitizeAlbum(album)
 
         // 1. Try exact endpoint with variations (e.g. Arabic title + Latin artist alias)
         if (durationMs > 0) {
@@ -109,21 +110,18 @@ class LrclibClient {
                     val resp = client.get("$BASE/get") {
                         parameter("track_name", vTitle)
                         parameter("artist_name", vArtist)
-                        if (album.isNotBlank()) parameter("album_name", album)
+                        if (trustedAlbum.isNotBlank()) parameter("album_name", trustedAlbum)
                         parameter("duration", (durationMs / 1000).toInt())
                     }
                     when (resp.status) {
                         HttpStatusCode.OK -> {
                             val track = resp.body<LrclibTrack>()
-                            if (!track.syncedLyrics.isNullOrBlank() || !track.plainLyrics.isNullOrBlank() || !track.lyricsfile.isNullOrBlank()) {
+                            if (hasUsableLyrics(track, vTitle)) {
                                 return track
                             }
                         }
                         HttpStatusCode.TooManyRequests -> {
-                            val retryAfter = resp.headers["Retry-After"]?.toLongOrNull() ?: 5L
-                            rateLimitedUntilMs = System.currentTimeMillis() + retryAfter.coerceIn(1L, 300L) * 1_000L
-                            lastLookupWasRateLimited = true
-                            Log.w(TAG, "Rate limited; Retry-After=${retryAfter}s")
+                            handleRateLimit(resp.headers["Retry-After"])
                             return null
                         }
                         HttpStatusCode.NotFound -> { /* try next variation */ }
@@ -139,7 +137,36 @@ class LrclibClient {
         }
 
         // 2. Fall back to search
-        return search(cleanTitle, cleanArtist, album, durationMs, searchQuery)
+        return search(cleanTitle, cleanArtist, trustedAlbum, durationMs, searchQuery)
+    }
+
+    private fun sanitizeAlbum(album: String): String {
+        val trimmed = album.trim()
+        if (trimmed.isBlank()) return ""
+        val ignored = setOf("youtube", "youtube music", "unknown", "unknown album", "<unknown>", "download", "downloads", "music", "lyrune", "single")
+        return if (trimmed.lowercase() in ignored) "" else trimmed
+    }
+
+    private fun handleRateLimit(retryAfterHeader: String?) {
+        val retryAfter = retryAfterHeader?.toLongOrNull() ?: 5L
+        rateLimitedUntilMs = System.currentTimeMillis() + retryAfter.coerceIn(1L, 300L) * 1_000L
+        lastLookupWasRateLimited = true
+        Log.w(TAG, "Rate limited; Retry-After=${retryAfter}s")
+    }
+
+    private fun hasUsableLyrics(track: LrclibTrack, queryTitle: String): Boolean {
+        val synced = track.syncedLyrics?.trim().orEmpty()
+        val plain = track.plainLyrics?.trim().orEmpty()
+        val lyricsfile = track.lyricsfile?.trim().orEmpty()
+        if (synced.isBlank() && plain.isBlank() && lyricsfile.isBlank()) return false
+        val combined = (synced.ifBlank { plain }).lowercase()
+        val pureNoise = combined.replace(Regex("[\\[\\]()♪♫.\\-_\\s]+"), "")
+        if (pureNoise.isEmpty() && lyricsfile.isBlank()) return false
+        val queryIsInstrumental = queryTitle.contains("instrumental", ignoreCase = true)
+        if (!queryIsInstrumental && (pureNoise == "instrumental" || pureNoise == "موسيقى") && lyricsfile.isBlank()) {
+            return false
+        }
+        return true
     }
 
     /**
@@ -166,10 +193,7 @@ class LrclibClient {
                     if (vArtist.isNotBlank()) parameter("artist_name", vArtist)
                 }
                 if (resp.status == HttpStatusCode.TooManyRequests) {
-                    val retryAfter = resp.headers["Retry-After"]?.toLongOrNull() ?: 5L
-                    rateLimitedUntilMs = System.currentTimeMillis() + retryAfter.coerceIn(1L, 300L) * 1_000L
-                    lastLookupWasRateLimited = true
-                    Log.w(TAG, "Rate limited on /search")
+                    handleRateLimit(resp.headers["Retry-After"])
                     return null
                 }
                 if (resp.status.isSuccess()) {
@@ -196,6 +220,10 @@ class LrclibClient {
                 throttle()
                 val qResp = client.get("$BASE/search") {
                     parameter("q", q)
+                }
+                if (qResp.status == HttpStatusCode.TooManyRequests) {
+                    handleRateLimit(qResp.headers["Retry-After"])
+                    return null
                 }
                 if (qResp.status.isSuccess()) {
                     val qCandidates = qResp.body<List<LrclibTrack>>()
@@ -241,9 +269,7 @@ class LrclibClient {
                     if (vArtist.isNotBlank()) parameter("artist_name", vArtist)
                 }
                 if (resp.status == HttpStatusCode.TooManyRequests) {
-                    val retryAfter = resp.headers["Retry-After"]?.toLongOrNull() ?: 5L
-                    rateLimitedUntilMs = System.currentTimeMillis() + retryAfter.coerceIn(1L, 300L) * 1_000L
-                    lastLookupWasRateLimited = true
+                    handleRateLimit(resp.headers["Retry-After"])
                     return emptyList()
                 }
                 if (resp.status.isSuccess()) {
@@ -261,6 +287,12 @@ class LrclibClient {
                 val qResp = client.get("$BASE/search") {
                     parameter("q", q)
                 }
+                if (qResp.status == HttpStatusCode.TooManyRequests) {
+                    handleRateLimit(qResp.headers["Retry-After"])
+                    return scoreCandidates(allCandidates, cleanTitle, cleanArtist, sanitizeAlbum(album), durationMs)
+                        .filter { it.score >= 0.10 }
+                        .map { it.track }
+                }
                 if (qResp.status.isSuccess()) {
                     val qList = qResp.body<List<LrclibTrack>>()
                     for (c in qList) {
@@ -271,7 +303,7 @@ class LrclibClient {
                 }
             }
 
-            scoreCandidates(allCandidates, cleanTitle, cleanArtist, album, durationMs)
+            scoreCandidates(allCandidates, cleanTitle, cleanArtist, sanitizeAlbum(album), durationMs)
                 .filter { it.score >= 0.10 }
                 .map { it.track }
         } catch (e: CancellationException) {
@@ -283,7 +315,7 @@ class LrclibClient {
         }
     }
 
-    internal data class ScoredTrack(val track: LrclibTrack, val score: Double)
+    internal data class ScoredTrack(val track: LrclibTrack, val score: Double, val rawTitleSim: Double)
 
     internal fun scoreCandidates(
         candidates: List<LrclibTrack>,
@@ -294,9 +326,10 @@ class LrclibClient {
     ): List<ScoredTrack> {
         if (candidates.isEmpty()) return emptyList()
         val durationSec = durationMs / 1000.0
+        val cleanAlbum = sanitizeAlbum(album)
 
         return candidates.mapNotNull { track ->
-            if (track.syncedLyrics.isNullOrBlank() && track.plainLyrics.isNullOrBlank() && track.lyricsfile.isNullOrBlank()) return@mapNotNull null
+            if (!hasUsableLyrics(track, title)) return@mapNotNull null
             val titleWeight = when {
                 artist.isBlank() && durationMs <= 0 -> 0.95
                 artist.isBlank() -> 0.75
@@ -310,14 +343,15 @@ class LrclibClient {
             }
             val queryTitle = title.lowercase()
             val candidateTitle = track.trackName.lowercase()
-            val titleSim  = similarity(queryTitle, candidateTitle) * titleWeight
+            val rawTitleSim = similarity(queryTitle, candidateTitle)
+            val titleSim  = rawTitleSim * titleWeight
             val isArtistEquiv = LyricsMetadataNormalizer.areArtistsEquivalent(artist, track.artistName)
             val artistSim = if (isArtistEquiv) {
                 1.0 * artistWeight
             } else {
                 similarity(artist.lowercase(), track.artistName.lowercase()) * artistWeight
             }
-            val albumBonus = if (album.isBlank()) 0.0 else similarity(album.lowercase(), track.albumName.lowercase()) * 0.08
+            val albumBonus = if (cleanAlbum.isBlank()) 0.0 else similarity(cleanAlbum.lowercase(), track.albumName.lowercase()) * 0.08
             val durDiff   = abs(durationSec - track.duration)
             val textMatchConfidence = titleSim + artistSim
             val durScore  = when {
@@ -332,14 +366,15 @@ class LrclibClient {
             val syncBonus = if (!track.syncedLyrics.isNullOrBlank()) 0.08 else 0.0
             val versionPenalty = versionMismatchPenalty(queryTitle, candidateTitle)
             val total = titleSim + artistSim + albumBonus + durScore + syncBonus - versionPenalty
-            ScoredTrack(track, total)
+            ScoredTrack(track, total, rawTitleSim)
         }.sortedByDescending { it.score }
     }
 
     /**
      * Scoring: picks the candidate that best matches title, artist, and duration.
-     * Rejects candidates whose synced and plain lyrics are both absent.
-     * Threshold: minimum score of 0.35 required to accept an automatic match.
+     * Rejects candidates whose synced and plain lyrics are both absent, or whose title
+     * does not plausibly match the query (preventing same-artist wrong-song false positives).
+     * Threshold: minimum score of 0.35 and minimum raw title similarity of 0.25.
      */
     internal fun pickBestCandidate(
         candidates: List<LrclibTrack>,
@@ -351,7 +386,7 @@ class LrclibClient {
         val scored = scoreCandidates(candidates, title, artist, album, durationMs)
         val best = scored.firstOrNull() ?: return null
         val threshold = 0.35
-        if (best.score < threshold) {
+        if (best.score < threshold || best.rawTitleSim < 0.25) {
             return null
         }
         return best.track
@@ -374,8 +409,18 @@ class LrclibClient {
             val transB = if (bIsAr) LyricsMetadataNormalizer.transliterateArabicToLatin(normB) else normB
             if (transA == transB) return 0.92
             if (transA.contains(transB) || transB.contains(transA)) return 0.88
+            val skelA = arabicLatinSkeleton(transA)
+            val skelB = arabicLatinSkeleton(transB)
+            if (skelA.isNotBlank() && skelA == skelB) return 0.85
+            val transSim = maxOf(tokenAndTrigramSim(transA, transB), tokenAndTrigramSim(skelA, skelB) * 0.9)
+            if (transSim > 0.0) return transSim
         }
 
+        return tokenAndTrigramSim(normA, normB)
+    }
+
+    private fun tokenAndTrigramSim(normA: String, normB: String): Double {
+        if (normA.isBlank() || normB.isBlank()) return 0.0
         val wordsA = normA.split(" ").filter { it.isNotBlank() }.toSet()
         val wordsB = normB.split(" ").filter { it.isNotBlank() }.toSet()
         val wordOverlap = if (wordsA.isNotEmpty() && wordsB.isNotEmpty()) {
@@ -392,6 +437,27 @@ class LrclibClient {
         } else 0.0
 
         return maxOf(wordOverlap, trigramSim)
+    }
+
+    /** Collapses short vowels and doubled consonants for Arabic<->Latin title comparison. */
+    private fun arabicLatinSkeleton(latin: String): String {
+        return latin.split(" ")
+            .filter { it.isNotBlank() }
+            .joinToString(" ") { word ->
+                val sb = StringBuilder()
+                var prev = '\u0000'
+                word.forEachIndexed { idx, rawCh ->
+                    val ch = if (rawCh == 'y') 'i' else rawCh
+                    val isVowel = ch == 'a' || ch == 'e' || ch == 'i' || ch == 'o' || ch == 'u'
+                    if (idx == 0 || !isVowel) {
+                        if (ch != prev) {
+                            sb.append(ch)
+                            prev = ch
+                        }
+                    }
+                }
+                sb.toString()
+            }
     }
 
     internal fun versionMismatchPenalty(queryTitle: String, candidateTitle: String): Double {

@@ -193,6 +193,32 @@ class UnifiedSearchAggregatorTest {
         assertTrue(snap2.isComplete)
     }
 
+    @Test
+    fun `empty provider success is not sticky in short lived cache`() = runTest {
+        var calls = 0
+        val flakyEmpty = provider("youtube") {
+            calls++
+            if (calls == 1) ProviderResult.Success(emptyList())
+            else ProviderResult.Success(listOf(track("youtube")))
+        }
+        val aggregator = UnifiedSearchAggregator(listOf(flakyEmpty))
+        assertTrue(aggregator.searchOnce("song").recordings.isEmpty())
+        val second = aggregator.searchOnce("song")
+        assertEquals(1, second.recordings.size)
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun `canonical ranker prioritizes clean song match over noisy reaction video`() {
+        val song = OnlineTrack("youtube", "1", "تملي معاك (فيديو كليب حصريا)", "عمرو دياب").toRecordingSource()
+        val reaction = OnlineTrack("youtube", "2", "Reaction to تملي معاك", "Reactor").toRecordingSource()
+        val recSong = CanonicalMetadataSelector.selectMetadata(listOf(song), "s1")
+        val recReaction = CanonicalMetadataSelector.selectMetadata(listOf(reaction), "s2")
+
+        val ranked = CanonicalSearchRanker.rank(listOf(recReaction, recSong), "عمرو دياب تملي معاك")
+        assertEquals("s1", ranked.first().stableSessionId)
+    }
+
     private fun provider(providerId: String, block: suspend () -> ProviderResult<List<OnlineTrack>>) =
         object : MusicCatalogProvider {
             override val id = providerId

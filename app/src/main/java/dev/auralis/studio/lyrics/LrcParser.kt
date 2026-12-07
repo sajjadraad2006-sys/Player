@@ -11,10 +11,10 @@ import dev.auralis.studio.core.model.LyricsSource
  */
 object LrcParser {
 
-    private val TIMESTAMP_RE = Regex("""^\[(\d{1,3}):(\d{2})[.:](\d{2,3})\](.*)$""")
+    private val TIMESTAMP_RE = Regex("""^\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\](.*)$""")
     private val OFFSET_RE    = Regex("""^\[offset:\s*([+-]?\d+)\s*\]$""", RegexOption.IGNORE_CASE)
-    private val META_RE      = Regex("""^\[(?:ti|ar|al|by|length|offset):[^\]]*\]$""", RegexOption.IGNORE_CASE)
-    private val WORD_TAG_RE  = Regex("""<(\d{1,3}):(\d{2})[.:](\d{2,3})>([^<]*)""")
+    private val META_RE      = Regex("""^\[(?:ti|ar|al|by|length|offset|re|ve|la|tool|au):[^\]]*\]$""", RegexOption.IGNORE_CASE)
+    private val WORD_TAG_RE  = Regex("""<(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?>([^<]*)""")
     private val AUDIO_DESCRIPTION_RE = Regex(
         """^\[(?:music|applause|intro|instrumental|outro|solo|cheering|laughter|guitar solo|drum solo|piano solo|vocalizing|beatboxing|موسيقى|تصفيق|عزف|لحن)[^\]]*\]$""",
         RegexOption.IGNORE_CASE
@@ -23,6 +23,13 @@ object LrcParser {
         """^\((?:music|applause|intro|instrumental|outro|solo|cheering|laughter|guitar solo|drum solo|piano solo|موسيقى|تصفيق|عزف)[^)]*\)$""",
         RegexOption.IGNORE_CASE
     )
+
+    private fun parseFractionMs(raw: String): Long = when (raw.length) {
+        0 -> 0L
+        1 -> (raw.toLongOrNull() ?: 0L) * 100L
+        2 -> (raw.toLongOrNull() ?: 0L) * 10L
+        else -> raw.take(3).toLongOrNull() ?: 0L
+    }
 
     /**
      * Parses a raw LRC string and returns a [SyncedLyrics].
@@ -33,7 +40,7 @@ object LrcParser {
         var hasTimestamps = false
         var parsedOffsetMs = 0L
 
-        for (rawLine in lrc.lines()) {
+        for (rawLine in lrc.removePrefix("\uFEFF").lines()) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
 
@@ -50,16 +57,10 @@ object LrcParser {
             var rest = line
             while (rest.startsWith("[")) {
                 val m = TIMESTAMP_RE.find(rest) ?: break
-                val min    = m.groupValues[1].toLongOrNull() ?: 0L
-                val sec    = m.groupValues[2].toLongOrNull() ?: 0L
-                val centis = m.groupValues[3].let { s ->
-                    when (s.length) {
-                        2 -> s.toLongOrNull() ?: 0L   // centiseconds
-                        3 -> (s.toLongOrNull() ?: 0L) / 10L // milliseconds → centiseconds
-                        else -> 0L
-                    }
-                }
-                allTimestamps.add((min * 60 + sec) * 1000L + centis * 10L)
+                val min = m.groupValues[1].toLongOrNull() ?: 0L
+                val sec = m.groupValues[2].toLongOrNull() ?: 0L
+                val fracMs = parseFractionMs(m.groupValues[3])
+                allTimestamps.add((min * 60 + sec) * 1000L + fracMs)
                 rest = m.groupValues[4]
                 hasTimestamps = true
             }
@@ -71,14 +72,8 @@ object LrcParser {
                 for (match in wordMatches) {
                     val wMin = match.groupValues[1].toLongOrNull() ?: 0L
                     val wSec = match.groupValues[2].toLongOrNull() ?: 0L
-                    val wCentis = match.groupValues[3].let { s ->
-                        when (s.length) {
-                            2 -> s.toLongOrNull() ?: 0L
-                            3 -> (s.toLongOrNull() ?: 0L) / 10L
-                            else -> 0L
-                        }
-                    }
-                    val wStartMs = (wMin * 60 + wSec) * 1000L + wCentis * 10L
+                    val wFracMs = parseFractionMs(match.groupValues[3])
+                    val wStartMs = (wMin * 60 + wSec) * 1000L + wFracMs
                     val wText = match.groupValues[4]
                     if (wText.isNotEmpty()) {
                         list.add(LyricsWord(startTimeMs = wStartMs, endTimeMs = -1L, text = wText))
