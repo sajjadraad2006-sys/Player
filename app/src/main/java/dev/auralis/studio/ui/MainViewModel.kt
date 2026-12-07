@@ -20,6 +20,7 @@ import dev.auralis.studio.core.model.AudioConfig
 import dev.auralis.studio.core.model.HomeLayoutSettings
 import dev.auralis.studio.core.model.ThemeSettings
 import dev.auralis.studio.core.model.Track
+import dev.auralis.studio.core.model.SyncedLyrics
 import dev.auralis.studio.core.model.LyricsUiState
 import dev.auralis.studio.library.DownloadIngestionRequest
 import dev.auralis.studio.lyrics.LrclibTrack
@@ -198,6 +199,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _onlineSearchQuery = MutableStateFlow("")
     val onlineSearchQuery: StateFlow<String> = _onlineSearchQuery.asStateFlow()
+    private val _onlineSearchNonce = MutableStateFlow(0)
+    private var loadMoreJob: Job? = null
+    private var playlistSearchJob: Job? = null
     private val _onlineResults = MutableStateFlow<List<UnifiedTrack>>(emptyList())
     val onlineResults: StateFlow<List<UnifiedTrack>> = _onlineResults.asStateFlow()
     private val _isSearchingOnline = MutableStateFlow(false)
@@ -236,7 +240,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "default")
 
     val youtubeLyricsTranslation: StateFlow<Boolean> = container.settings.youtubeLyricsTranslation
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), true)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     fun setAppDisplayName(name: String) {
         viewModelScope.launch {
@@ -428,16 +432,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         viewModelScope.launch {
-            _onlineSearchQuery
-                .debounce(200)
-                .map { it.trim() }
+            combine(
+                _onlineSearchQuery
+                    .debounce(200)
+                    .map { it.trim() },
+                _onlineSearchNonce,
+            ) { query, nonce -> query to nonce }
                 .distinctUntilChanged()
-                .flatMapLatest { query ->
+                .flatMapLatest { (query, _) ->
+                    loadMoreJob?.cancel()
                     _onlineSearchPage.value = 0
                     _hasMoreOnline.value = true
+                    _isSearchingOnlineMore.value = false
                     if (query.isBlank()) {
                         _isSearchingOnline.value = false
-                        _isSearchingOnlineMore.value = false
+                        _onlineResults.value = emptyList()
                         _onlineProviderFailures.value = 0
                         _providersPending.value = 0
                         flowOf(dev.auralis.studio.online.SearchSnapshot.EMPTY)
@@ -511,7 +520,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun searchOnline(query: String) {
+        val trimmed = query.trim()
+        val prev = _onlineSearchQuery.value.trim()
         _onlineSearchQuery.value = query
+        if (trimmed.isBlank()) {
+            loadMoreJob?.cancel()
+            _onlineResults.value = emptyList()
+            _onlineProviderFailures.value = 0
+            _isSearchingOnline.value = false
+            _isSearchingOnlineMore.value = false
+        } else if (trimmed == prev && (_onlineResults.value.isEmpty() || _onlineProviderFailures.value > 0)) {
+            container.unifiedSearch.invalidate()
+            _onlineSearchNonce.value += 1
+        }
+    }
+
+    fun retryOnlineSearch() {
+        val trimmed = _onlineSearchQuery.value.trim()
+        if (trimmed.isBlank()) return
+        container.unifiedSearch.invalidate()
+        _onlineSearchNonce.value += 1
     }
 
     fun loadMoreOnlineResults() {
@@ -519,18 +547,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (query.isBlank() || !_hasMoreOnline.value || _isSearchingOnline.value || _isSearchingOnlineMore.value) return
 
         val nextPage = _onlineSearchPage.value + 1
-        viewModelScope.launch {
+        val baseList = _onlineResults.value
+        loadMoreJob?.cancel()
+        loadMoreJob = viewModelScope.launch {
             _isSearchingOnlineMore.value = true
             var receivedNewItems = false
             try {
                 container.unifiedSearch.search(query, page = nextPage).collect { snapshot ->
+                    if (_onlineSearchQuery.value.trim() != query) return@collect
                     if (snapshot.recordings.isNotEmpty()) {
-                        val currentList = _onlineResults.value
-                        val existingIdentities = currentList.map { it.recordingIdentity }.toSet()
+                        val existingIdentities = baseList.map { it.recordingIdentity }.toSet()
+                        val updatedByIdentity = snapshot.recordings.associateBy { it.recordingIdentity }
+                        val refreshedBase = baseList.map { old ->
+                            val newer = updatedByIdentity[old.recordingIdentity]
+                            if (newer != null && newer.sources.size > old.sources.size) newer else old
+                        }
                         val newRecordings = snapshot.recordings.filterNot { it.recordingIdentity in existingIdentities }
                         if (newRecordings.isNotEmpty()) {
                             receivedNewItems = true
-                            _onlineResults.value = currentList + newRecordings
+                            _onlineResults.value = refreshedBase + newRecordings
                             _onlineSearchPage.value = nextPage
                         }
                     }
@@ -960,13 +995,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun searchOnlinePlaylists(query: String) {
+        playlistSearchJob?.cancel()
         val trimmed = query.trim()
         if (trimmed.isBlank()) {
             _onlinePlaylistResults.value = emptyList()
+            _isSearchingPlaylists.value = false
             return
         }
-        viewModelScope.launch {
+        playlistSearchJob = viewModelScope.launch {
             _isSearchingPlaylists.value = true
+            delay(200)
             try {
                 val outcome = withContext(Dispatchers.IO) {
                     container.youtubeProvider.searchPlaylists(trimmed)
@@ -1424,7 +1462,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateLyricsOffset(offsetMs: Long) {
         val track = currentLyricsTrack ?: return
         val found = _lyricsState.value as? LyricsUiState.Found ?: return
-        val safeOffset = offsetMs.coerceIn(-30_000L, 30_000L)
+        val safeOffset = offsetMs.coerceIn(SyncedLyrics.MIN_OFFSET_MS, SyncedLyrics.MAX_OFFSET_MS)
         _lyricsState.value = LyricsUiState.Found(found.lyrics.copy(offsetMs = safeOffset))
         viewModelScope.launch { container.lyrics.updateOffset(track, safeOffset) }
     }
@@ -1487,8 +1525,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cleanTitle = title.trim()
         if (cleanTitle.isBlank()) return
         viewModelScope.launch {
-            val norm = dev.auralis.studio.lyrics.LyricsMetadataNormalizer.normalize(cleanTitle, track.artist)
+            val hasArtistTitleSplit = listOf(" - ", " – ", " — ", " | ").any { cleanTitle.contains(it) }
+            val norm = dev.auralis.studio.lyrics.LyricsMetadataNormalizer.normalize(
+                cleanTitle,
+                if (hasArtistTitleSplit) "" else track.artist,
+            )
             resolveLyrics(track.copy(title = norm.title, artist = norm.artist), forceRefresh = true)
+            if (_lyricsState.value !is LyricsUiState.Found && norm.artist.isNotBlank() && !hasArtistTitleSplit) {
+                // Retry once without the track's stored artist in case uploader/channel metadata was wrong
+                resolveLyrics(track.copy(title = norm.title, artist = ""), forceRefresh = true)
+            }
         }
     }
 

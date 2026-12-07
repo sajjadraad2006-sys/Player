@@ -86,4 +86,31 @@ class LyricsClockTest {
         mockNanos += 1_000_000_000L // +1.5s
         assertEquals(12_500L, clock.currentPositionMs())
     }
+
+    @Test
+    fun smallBackwardUpdateJitterDoesNotRegressPosition() {
+        var mockNanos = 1_000_000_000L
+        val clock = LyricsClock(nanoTimeProvider = { mockNanos })
+
+        clock.update(positionMs = 10_000L, isPlaying = true, speed = 1.0f)
+        mockNanos += 260_000_000L // estimated = 10_260ms
+        assertEquals(10_260L, clock.currentPositionMs())
+
+        // Player IPC reports 10_240ms (20ms behind monotonic estimate) -> must NOT regress
+        clock.update(positionMs = 10_240L, isPlaying = true, speed = 1.0f)
+        assertEquals(10_260L, clock.currentPositionMs())
+    }
+
+    @Test
+    fun largeBackwardUpdateSnapsToPlayerPosition() {
+        var mockNanos = 1_000_000_000L
+        val clock = LyricsClock(nanoTimeProvider = { mockNanos })
+
+        clock.update(positionMs = 10_000L, isPlaying = true, speed = 1.0f)
+        mockNanos += 1_000_000_000L // estimated = 11_000ms
+
+        // Large backward jump (>= 350ms, e.g. loop/stall/seek) snaps immediately
+        clock.update(positionMs = 9_500L, isPlaying = true, speed = 1.0f)
+        assertEquals(9_500L, clock.currentPositionMs())
+    }
 }

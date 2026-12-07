@@ -53,4 +53,15 @@ class LyricsMetadataNormalizerTest {
         assertEquals("سلطان الطرب", LyricsMetadataNormalizer.title("سلطان الطرب (جلسة)"))
         assertEquals("تقاسيم عود", LyricsMetadataNormalizer.title("تقاسيم عود - كاملة"))
     }
+
+    @Test fun stripsFeaturedArtistsAndAudioVideoNoise() {
+        assertEquals("Blinding Lights", LyricsMetadataNormalizer.title("Blinding Lights (Official Audio) #trending"))
+        assertEquals("Lovely", LyricsMetadataNormalizer.title("Lovely (feat. Khalid) [Explicit]"))
+        assertEquals("Life Is Good", LyricsMetadataNormalizer.title("Life Is Good ft. Drake"))
+    }
+
+    @Test fun generatesPrimaryArtistVariationForCollaborations() {
+        val variations = LyricsMetadataNormalizer.searchVariations("Lovely (feat. Khalid)", "Billie Eilish & Khalid")
+        assertTrue(variations.any { it.first == "Lovely" && it.second == "Billie Eilish" })
+    }
 }

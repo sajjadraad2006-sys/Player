@@ -73,8 +73,9 @@ object SearchNormalization {
                     sb.append('ك')
                     lastWasSpace = false
                 }
-                // Skip Arabic Tashkeel / Harakat and Tatweel
-                ch == 'ـ' || (ch in '\u064B'..'\u065F') || ch == '\u0670' -> {
+                // Skip Arabic Tashkeel / Harakat, extended Quranic marks, and Tatweel
+                ch == 'ـ' || (ch in '\u064B'..'\u065F') || (ch in '\u0610'..'\u061A') ||
+                    (ch in '\u06D6'..'\u06DC') || ch == '\u0670' -> {
                     // Ignored
                 }
                 // Punctuation and symbols -> space

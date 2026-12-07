@@ -114,4 +114,15 @@ class LrcParserTest {
         assertEquals(1500L, parsed.offsetMs)
         assertEquals(2, parsed.lines.size)
     }
+
+    @Test
+    fun parse_handlesBomAndShortOrNoFractionTimestamps() {
+        val lrc = "\uFEFF[re:LRC Editor]\n[00:05]Line zero frac\n[00:10.5]Line one frac\n[00:15.125]Line three frac"
+        val parsed = LrcParser.parse(lrc)
+        assertTrue(parsed.synced)
+        assertEquals(3, parsed.lines.size)
+        assertEquals(5_000L, parsed.lines[0].timeMs)
+        assertEquals(10_500L, parsed.lines[1].timeMs)
+        assertEquals(15_125L, parsed.lines[2].timeMs)
+    }
 }

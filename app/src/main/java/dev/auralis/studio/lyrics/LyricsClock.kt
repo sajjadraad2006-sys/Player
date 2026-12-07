@@ -35,11 +35,21 @@ class LyricsClock(
 
     @Synchronized
     fun update(positionMs: Long, isPlaying: Boolean, speed: Float = 1.0f) {
-        this.basePositionMs = max(0L, positionMs)
-        this.baseNanos = nanoTimeProvider()
+        val now = nanoTimeProvider()
+        val safePos = max(0L, positionMs)
+        val safeSpeed = if (speed > 0.1f) speed else 1.0f
+        val effectivePos = if (this.isPlaying && isPlaying) {
+            val estimated = estimateAt(now)
+            // Suppress minor Binder/IPC backward jitter (< 350ms) so active-line boundaries never flicker.
+            if (safePos < estimated && (estimated - safePos) < 350L) estimated else safePos
+        } else {
+            safePos
+        }
+        this.basePositionMs = effectivePos
+        this.baseNanos = now
         this.isPlaying = isPlaying
-        this.playbackSpeed = if (speed > 0.1f) speed else 1.0f
-        _interpolatedPositionMs.value = basePositionMs
+        this.playbackSpeed = safeSpeed
+        _interpolatedPositionMs.value = effectivePos
     }
 
     @Synchronized
@@ -62,14 +72,17 @@ class LyricsClock(
      */
     @Synchronized
     fun currentPositionMs(nowNanos: Long = nanoTimeProvider()): Long {
+        val estimated = estimateAt(nowNanos)
+        _interpolatedPositionMs.value = estimated
+        return estimated
+    }
+
+    private fun estimateAt(nowNanos: Long): Long {
         if (!isPlaying) return basePositionMs
         val elapsedNanos = nowNanos - baseNanos
         if (elapsedNanos <= 0L) return basePositionMs
-
         val elapsedMs = (elapsedNanos / 1_000_000.0) * playbackSpeed
-        val estimated = (basePositionMs + elapsedMs).toLong().coerceAtLeast(0L)
-        _interpolatedPositionMs.value = estimated
-        return estimated
+        return (basePositionMs + elapsedMs).toLong().coerceAtLeast(0L)
     }
 
     /**
