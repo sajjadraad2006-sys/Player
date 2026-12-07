@@ -1,9 +1,11 @@
 package dev.auralis.studio.core.datastore
 
 import android.content.Context
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -26,7 +28,10 @@ import dev.auralis.studio.online.DownloadQuality
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
-private val Context.settingsDataStore by preferencesDataStore("auralis_settings")
+private val Context.settingsDataStore by preferencesDataStore(
+    name = "auralis_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
+)
 
 class SettingsRepository(private val context: Context) {
     private object Keys {
@@ -85,7 +90,14 @@ class SettingsRepository(private val context: Context) {
         val homeShowGreetingHeader = booleanPreferencesKey("home_show_greeting_header")
         val appDisplayName = stringPreferencesKey("app_display_name")
         val activeAppIconAlias = stringPreferencesKey("active_app_icon_alias")
+        val customAppIconPath = stringPreferencesKey("custom_app_icon_path")
+        val useCustomAppIcon = booleanPreferencesKey("use_custom_app_icon")
+        val hasCompletedOnboarding = booleanPreferencesKey("has_completed_onboarding")
         val youtubeLyricsTranslation = booleanPreferencesKey("youtube_lyrics_translation")
+    }
+
+    val appShellPreferences: Flow<AppShellPreferences> = context.settingsDataStore.data.map { preferences ->
+        toAppShellPreferences(preferences)
     }
 
     val appDisplayName: Flow<String> = context.settingsDataStore.data.map { preferences ->
@@ -107,11 +119,49 @@ class SettingsRepository(private val context: Context) {
     suspend fun setActiveAppIconAlias(alias: String) {
         context.settingsDataStore.edit { preferences ->
             preferences[Keys.activeAppIconAlias] = alias
+            preferences[Keys.useCustomAppIcon] = false
+        }
+    }
+
+    val customAppIconPath: Flow<String?> = context.settingsDataStore.data.map { preferences ->
+        preferences[Keys.customAppIconPath]?.takeIf(String::isNotBlank)
+    }
+
+    val useCustomAppIcon: Flow<Boolean> = context.settingsDataStore.data.map { preferences ->
+        (preferences[Keys.useCustomAppIcon] ?: false) && !preferences[Keys.customAppIconPath].isNullOrBlank()
+    }
+
+    suspend fun setCustomAppIcon(path: String?, useCustom: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            if (path.isNullOrBlank()) {
+                preferences.remove(Keys.customAppIconPath)
+                preferences[Keys.useCustomAppIcon] = false
+            } else {
+                preferences[Keys.customAppIconPath] = path
+                preferences[Keys.useCustomAppIcon] = useCustom
+            }
+        }
+    }
+
+    suspend fun setUseCustomAppIcon(useCustom: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            val hasPath = !preferences[Keys.customAppIconPath].isNullOrBlank()
+            preferences[Keys.useCustomAppIcon] = useCustom && hasPath
+        }
+    }
+
+    val hasCompletedOnboarding: Flow<Boolean> = context.settingsDataStore.data.map { preferences ->
+        toAppShellPreferences(preferences).hasCompletedOnboarding
+    }
+
+    suspend fun setHasCompletedOnboarding(completed: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[Keys.hasCompletedOnboarding] = completed
         }
     }
 
     val youtubeLyricsTranslation: Flow<Boolean> = context.settingsDataStore.data.map { preferences ->
-        preferences[Keys.youtubeLyricsTranslation] ?: true
+        preferences[Keys.youtubeLyricsTranslation] ?: false
     }
 
     suspend fun setYoutubeLyricsTranslation(enabled: Boolean) {
@@ -326,7 +376,39 @@ class SettingsRepository(private val context: Context) {
 
     private inline fun <reified T : Enum<T>> enumValue(value: String?, fallback: T): T =
         value?.let { runCatching { enumValueOf<T>(it) }.getOrNull() } ?: fallback
+
+    companion object {
+        internal fun toAppShellPreferences(preferences: Preferences): AppShellPreferences {
+            val customPath = preferences[Keys.customAppIconPath]?.takeIf(String::isNotBlank)
+            val alias = preferences[Keys.activeAppIconAlias] ?: "default"
+            val displayName = preferences[Keys.appDisplayName].orEmpty()
+            val folders = preferences[Keys.musicFolders] ?: emptySet()
+            val onboarding = (preferences[Keys.hasCompletedOnboarding] ?: false) ||
+                folders.isNotEmpty() ||
+                displayName.isNotBlank() ||
+                alias != "default"
+            return AppShellPreferences(
+                appDisplayName = displayName,
+                activeAppIconAlias = alias,
+                customAppIconPath = customPath,
+                useCustomAppIcon = (preferences[Keys.useCustomAppIcon] ?: false) && customPath != null,
+                hasCompletedOnboarding = onboarding,
+                youtubeLyricsTranslation = preferences[Keys.youtubeLyricsTranslation] ?: false,
+                musicFolderUris = folders,
+            )
+        }
+    }
 }
+
+data class AppShellPreferences(
+    val appDisplayName: String = "",
+    val activeAppIconAlias: String = "default",
+    val customAppIconPath: String? = null,
+    val useCustomAppIcon: Boolean = false,
+    val hasCompletedOnboarding: Boolean = false,
+    val youtubeLyricsTranslation: Boolean = false,
+    val musicFolderUris: Set<String> = emptySet(),
+)
 
 data class QueueSnapshot(
     val uris: List<String> = emptyList(),

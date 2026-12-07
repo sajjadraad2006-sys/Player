@@ -22,6 +22,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -63,10 +64,12 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,9 +81,18 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import android.content.pm.PackageManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.auralis.studio.AuralisApplication
+import dev.auralis.studio.MainActivity
 import dev.auralis.studio.R
+import dev.auralis.studio.settings.AppIconManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import dev.auralis.studio.core.model.LyricsUiState
 import dev.auralis.studio.designsystem.AuralisBackground
 import dev.auralis.studio.designsystem.AuralisTheme
@@ -105,6 +117,29 @@ private enum class MainDestination { HOME, LIBRARY, SEARCH, AUDIO_LAB, SETTINGS 
 @Composable
 fun AuralisApp(viewModel: MainViewModel = viewModel()) {
     val context = LocalContext.current
+    val settingsRepo = remember(context) {
+        (context.applicationContext as AuralisApplication).container.settings
+    }
+    val coroutineScope = rememberCoroutineScope()
+
+    // Gate UI rendering on DataStore's initial disk load so onboarding/notification
+    // prompts and user settings never flash default values or overwrite persisted prefs.
+    val shellPrefs by settingsRepo.appShellPreferences.collectAsStateWithLifecycle(initialValue = null)
+    val loadedTheme by settingsRepo.themeSettings.collectAsStateWithLifecycle(initialValue = null)
+    val loadedHomeLayout by settingsRepo.homeLayoutSettings.collectAsStateWithLifecycle(initialValue = null)
+
+    val currentShellPrefs = shellPrefs
+    val currentTheme = loadedTheme
+    val currentHomeLayout = loadedHomeLayout
+    if (currentShellPrefs == null || currentTheme == null || currentHomeLayout == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color(0xFF090A12)),
+        )
+        return
+    }
+
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
     val history by viewModel.historyUris.collectAsStateWithLifecycle()
@@ -115,7 +150,7 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
         viewModel.playbackState.map { it.error }.distinctUntilChanged()
     }.collectAsStateWithLifecycle(null)
     val config by viewModel.audioConfig.collectAsStateWithLifecycle()
-    val theme by viewModel.themeSettings.collectAsStateWithLifecycle()
+    val theme = currentTheme
     val results by viewModel.searchResults.collectAsStateWithLifecycle()
     val query by viewModel.searchQuery.collectAsStateWithLifecycle()
     val scanning by viewModel.isScanning.collectAsStateWithLifecycle()
@@ -126,7 +161,7 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
     val isSearchingPlaylists by viewModel.isSearchingPlaylists.collectAsStateWithLifecycle()
     val autoplayEnabled by viewModel.autoplayEnabled.collectAsStateWithLifecycle()
     val onlineProviderFailures by viewModel.onlineProviderFailures.collectAsStateWithLifecycle()
-    val folders by viewModel.musicFolders.collectAsStateWithLifecycle()
+    val folders = currentShellPrefs.musicFolderUris
     val minimumDuration by viewModel.minimumTrackDuration.collectAsStateWithLifecycle()
     val sleepRemaining by viewModel.sleepTimerRemainingMs.collectAsStateWithLifecycle()
     val libraryError by viewModel.libraryError.collectAsStateWithLifecycle()
@@ -140,20 +175,49 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
     val lyricsCandidates by viewModel.lyricsCandidates.collectAsStateWithLifecycle()
     val isSearchingLyricsCandidates by viewModel.isSearchingLyricsCandidates.collectAsStateWithLifecycle()
     val youtubeApiKey by viewModel.youtubeApiKey.collectAsStateWithLifecycle()
-    val homeLayout by viewModel.homeLayoutSettings.collectAsStateWithLifecycle()
+    val homeLayout = currentHomeLayout
     val offlineRecommendations by viewModel.offlineRecommendations.collectAsStateWithLifecycle()
-    val appDisplayName by viewModel.appDisplayName.collectAsStateWithLifecycle()
-    val activeAppIconAlias by viewModel.activeAppIconAlias.collectAsStateWithLifecycle()
-    val youtubeLyricsTranslation by viewModel.youtubeLyricsTranslation.collectAsStateWithLifecycle()
+    val appDisplayName = currentShellPrefs.appDisplayName
+    val activeAppIconAlias = currentShellPrefs.activeAppIconAlias
+    val customAppIconPath = currentShellPrefs.customAppIconPath
+    val useCustomAppIcon = currentShellPrefs.useCustomAppIcon
+    val youtubeLyricsTranslation = currentShellPrefs.youtubeLyricsTranslation
     val hasMoreOnline by viewModel.hasMoreOnline.collectAsStateWithLifecycle()
 
-    var audioPermissionGranted by remember { mutableStateOf(viewModel.hasAudioPermission) }
-    var notificationPermissionGranted by remember {
-        mutableStateOf(
-            Build.VERSION.SDK_INT < 33 ||
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED,
-        )
+    val effectiveAppName = appDisplayName.takeIf { it.isNotBlank() } ?: stringResource(R.string.app_name)
+
+    fun hasAudioPermissionNow(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= 33) {
+            Manifest.permission.READ_MEDIA_AUDIO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
     }
+
+    fun hasNotificationPermissionNow(): Boolean {
+        return Build.VERSION.SDK_INT < 33 ||
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    }
+
+    var audioPermissionGranted by remember { mutableStateOf(hasAudioPermissionNow()) }
+    var notificationPermissionGranted by remember { mutableStateOf(hasNotificationPermissionNow()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val audioNow = hasAudioPermissionNow()
+                if (audioNow && !audioPermissionGranted) {
+                    viewModel.refreshLibrary()
+                }
+                audioPermissionGranted = audioNow
+                notificationPermissionGranted = hasNotificationPermissionNow()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     var destinationName by rememberSaveable { mutableStateOf(MainDestination.HOME.name) }
     var playerVisible by rememberSaveable { mutableStateOf(false) }
     var quickAudioVisible by rememberSaveable { mutableStateOf(false) }
@@ -161,14 +225,24 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
     var recommendationMixSeedTrack by remember { mutableStateOf<Track?>(null) }
     var recommendationMixTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var welcomeDismissed by rememberSaveable { mutableStateOf(false) }
+    var pendingNotificationAfterAudio by rememberSaveable { mutableStateOf(false) }
     val destination = runCatching { MainDestination.valueOf(destinationName) }.getOrDefault(MainDestination.HOME)
     val artworkPalette = rememberArtworkPalette(currentTrack?.artworkUri)
     val snackbar = remember { SnackbarHostState() }
     val unknownError = stringResource(R.string.unknown_error)
 
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        notificationPermissionGranted = granted
+    }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         audioPermissionGranted = granted
         if (granted) viewModel.refreshLibrary()
+        if (pendingNotificationAfterAudio) {
+            pendingNotificationAfterAudio = false
+            if (Build.VERSION.SDK_INT >= 33 && !hasNotificationPermissionNow()) {
+                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
     }
     val folderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let {
@@ -176,6 +250,8 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                 context.contentResolver.takePersistableUriPermission(it, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             viewModel.addMusicFolder(it.toString())
+            coroutineScope.launch { settingsRepo.setHasCompletedOnboarding(true) }
+            welcomeDismissed = true
         }
     }
     val downloadFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -190,9 +266,6 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
             viewModel.setDownloadLocation(it, folderName)
         }
     }
-    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        notificationPermissionGranted = granted
-    }
     val lyricsImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         uri?.let {
             runCatching { context.contentResolver.openInputStream(it)?.bufferedReader()?.use { reader -> reader.readText() } }
@@ -206,6 +279,15 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
     }
     val chooseFolder = { folderLauncher.launch(null) }
 
+    LaunchedEffect(effectiveAppName, activeAppIconAlias, useCustomAppIcon, customAppIconPath) {
+        (context as? MainActivity)?.updateTaskBranding(
+            displayName = effectiveAppName,
+            activeAliasId = activeAppIconAlias,
+            useCustomIcon = useCustomAppIcon,
+            customIconPath = customAppIconPath,
+        )
+    }
+
     LaunchedEffect(libraryError, playbackError) {
         (libraryError ?: playbackError)?.let { snackbar.showSnackbar(it.ifBlank { unknownError }) }
     }
@@ -216,16 +298,28 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
 
     AuralisTheme(theme, artworkPalette) {
         AuralisBackground(Modifier.fillMaxSize()) {
-            if (!audioPermissionGranted && folders.isEmpty() && tracks.isEmpty() && !welcomeDismissed) {
+            if (!currentShellPrefs.hasCompletedOnboarding && !audioPermissionGranted && folders.isEmpty() && !welcomeDismissed) {
                 FirstLaunchWelcomeDialog(
+                    appName = effectiveAppName,
                     onGrant = {
-                        requestMusicPermission()
-                        if (Build.VERSION.SDK_INT >= 33 && !notificationPermissionGranted) {
+                        welcomeDismissed = true
+                        coroutineScope.launch { settingsRepo.setHasCompletedOnboarding(true) }
+                        if (!audioPermissionGranted) {
+                            pendingNotificationAfterAudio = Build.VERSION.SDK_INT >= 33 && !notificationPermissionGranted
+                            requestMusicPermission()
+                        } else if (Build.VERSION.SDK_INT >= 33 && !notificationPermissionGranted) {
                             notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     },
-                    onChooseFolder = chooseFolder,
-                    onDismiss = { welcomeDismissed = true },
+                    onChooseFolder = {
+                        welcomeDismissed = true
+                        coroutineScope.launch { settingsRepo.setHasCompletedOnboarding(true) }
+                        chooseFolder()
+                    },
+                    onDismiss = {
+                        welcomeDismissed = true
+                        coroutineScope.launch { settingsRepo.setHasCompletedOnboarding(true) }
+                    },
                 )
             }
 
@@ -407,10 +501,55 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                                 onHomeLayoutChange = viewModel::updateHomeLayout,
                                 appDisplayName = appDisplayName,
                                 activeAppIconAlias = activeAppIconAlias,
-                                onAppDisplayNameChange = viewModel::setAppDisplayName,
-                                onAppIconChange = viewModel::setActiveAppIconAlias,
+                                customAppIconPath = customAppIconPath,
+                                useCustomAppIcon = useCustomAppIcon,
+                                onAppDisplayNameChange = { name ->
+                                    coroutineScope.launch { settingsRepo.setAppDisplayName(name) }
+                                },
+                                onAppIconChange = { alias ->
+                                    coroutineScope.launch {
+                                        val changed = withContext(Dispatchers.IO) {
+                                            AppIconManager.setAppIcon(context.applicationContext, alias)
+                                        }
+                                        if (changed) {
+                                            settingsRepo.setActiveAppIconAlias(alias)
+                                            val label = context.getString(AppIconManager.findById(alias).titleRes)
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                context.getString(R.string.icon_changed_to, label),
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        } else {
+                                            android.widget.Toast.makeText(
+                                                context,
+                                                context.getString(R.string.icon_change_failed),
+                                                android.widget.Toast.LENGTH_SHORT,
+                                            ).show()
+                                        }
+                                    }
+                                },
+                                onCustomAppIconSaved = { path ->
+                                    coroutineScope.launch {
+                                        settingsRepo.setCustomAppIcon(path, useCustom = true)
+                                    }
+                                },
+                                onSelectCustomIcon = {
+                                    coroutineScope.launch {
+                                        settingsRepo.setUseCustomAppIcon(true)
+                                    }
+                                },
+                                onRemoveCustomIcon = {
+                                    coroutineScope.launch {
+                                        withContext(Dispatchers.IO) {
+                                            AppIconManager.deleteCustomIcons(context.applicationContext)
+                                        }
+                                        settingsRepo.setCustomAppIcon(null, useCustom = false)
+                                    }
+                                },
                                 youtubeLyricsTranslation = youtubeLyricsTranslation,
-                                onYoutubeLyricsTranslationChange = viewModel::setYoutubeLyricsTranslation,
+                                onYoutubeLyricsTranslationChange = { enabled ->
+                                    coroutineScope.launch { settingsRepo.setYoutubeLyricsTranslation(enabled) }
+                                },
                                 modifier = commonModifier,
                             )
                             MainDestination.AUDIO_LAB -> AudioLabScreen(
@@ -574,6 +713,7 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
 
 @Composable
 private fun FirstLaunchWelcomeDialog(
+    appName: String,
     onGrant: () -> Unit,
     onChooseFolder: () -> Unit,
     onDismiss: () -> Unit,
@@ -583,7 +723,7 @@ private fun FirstLaunchWelcomeDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                stringResource(R.string.welcome_to_lyrune),
+                stringResource(R.string.welcome_to_app_name, appName),
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
             )
