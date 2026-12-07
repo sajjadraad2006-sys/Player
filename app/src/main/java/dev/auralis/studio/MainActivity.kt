@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
+import dev.auralis.studio.core.model.AppExperience
 import dev.auralis.studio.settings.AppIconManager
 import dev.auralis.studio.ui.AuralisApp
 import kotlinx.coroutines.Dispatchers
@@ -25,8 +26,19 @@ class MainActivity : AppCompatActivity() {
         activeAliasId: String,
         useCustomIcon: Boolean,
         customIconPath: String?,
+        selectedExperience: AppExperience = AppExperience.LYRUNE,
     ) {
-        val effectiveLabel = displayName.trim().ifBlank { getString(R.string.app_name) }
+        val trimmed = displayName.trim()
+        val defaultAppName = getString(R.string.app_name)
+        val effectiveLabel = if (
+            trimmed.isBlank() ||
+            trimmed.equals(defaultAppName, ignoreCase = true) ||
+            trimmed.equals("Lyrune", ignoreCase = true)
+        ) {
+            selectedExperience.title
+        } else {
+            trimmed
+        }
         title = effectiveLabel
 
         lifecycleScope.launch {

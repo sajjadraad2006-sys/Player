@@ -58,6 +58,11 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -87,6 +92,7 @@ import androidx.appcompat.app.AppCompatDelegate
 import androidx.core.os.LocaleListCompat
 import dev.auralis.studio.BuildConfig
 import dev.auralis.studio.R
+import dev.auralis.studio.core.model.AppExperience
 import dev.auralis.studio.core.model.AppearanceMode
 import dev.auralis.studio.core.model.AppLanguage
 import dev.auralis.studio.core.model.CornerStyle
@@ -102,6 +108,7 @@ import dev.auralis.studio.designsystem.isColorDark
 import dev.auralis.studio.online.DownloadQuality
 import dev.auralis.studio.ui.components.GlassCard
 import dev.auralis.studio.ui.components.SectionHeader
+import dev.auralis.studio.ui.experience.shared.ExperiencePickerSheet
 import kotlin.math.roundToInt
 
 import androidx.activity.compose.BackHandler
@@ -159,14 +166,32 @@ fun SettingsScreen(
     onRemoveCustomIcon: () -> Unit = {},
     youtubeLyricsTranslation: Boolean = false,
     onYoutubeLyricsTranslationChange: (Boolean) -> Unit = {},
+    selectedExperience: AppExperience = AppExperience.LYRUNE,
+    onSwitchExperience: (AppExperience) -> Unit = {},
+    onOpenEqualizerAndSignal: () -> Unit = {},
+    onOpenSignalPath: () -> Unit = {},
+    onOpenRewindDeck: () -> Unit = {},
+    onOpenRescueDiagnostics: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var sectionName by rememberSaveable { mutableStateOf(SettingsSection.ROOT.name) }
     val section = runCatching { SettingsSection.valueOf(sectionName) }.getOrDefault(SettingsSection.ROOT)
+    var showExperiencePicker by rememberSaveable { mutableStateOf(false) }
 
     // Intercept system Back when inside a sub-screen
     BackHandler(enabled = section != SettingsSection.ROOT) {
         sectionName = SettingsSection.ROOT.name
+    }
+
+    if (showExperiencePicker) {
+        ExperiencePickerSheet(
+            currentExperienceId = selectedExperience.id,
+            onApplyAndRestart = { selectedId ->
+                showExperiencePicker = false
+                onSwitchExperience(AppExperience.fromId(selectedId))
+            },
+            onDismiss = { showExperiencePicker = false },
+        )
     }
 
     when (section) {
@@ -175,6 +200,12 @@ fun SettingsScreen(
             onNavigate = { sectionName = it.name },
             onBack = onNavigateHome,
             notificationNeeded = Build.VERSION.SDK_INT >= 33 && !notificationPermissionGranted,
+            selectedExperience = selectedExperience,
+            onOpenExperiencePicker = { showExperiencePicker = true },
+            onOpenEqualizerAndSignal = onOpenEqualizerAndSignal,
+            onOpenSignalPath = onOpenSignalPath,
+            onOpenRewindDeck = onOpenRewindDeck,
+            onOpenRescueDiagnostics = onOpenRescueDiagnostics,
         )
         SettingsSection.APPEARANCE -> AppearanceSection(
             theme = theme,
@@ -190,6 +221,8 @@ fun SettingsScreen(
             onRemoveCustomIcon = onRemoveCustomIcon,
             youtubeLyricsTranslation = youtubeLyricsTranslation,
             onYoutubeLyricsTranslationChange = onYoutubeLyricsTranslationChange,
+            selectedExperience = selectedExperience,
+            onOpenExperiencePicker = { showExperiencePicker = true },
             onBack = { sectionName = SettingsSection.ROOT.name },
             modifier = modifier,
         )
@@ -243,6 +276,8 @@ fun SettingsScreen(
             activeAppIconAlias = activeAppIconAlias,
             useCustomAppIcon = useCustomAppIcon,
             customAppIconPath = customAppIconPath,
+            onOpenSignalPath = onOpenSignalPath,
+            onOpenRescueDiagnostics = onOpenRescueDiagnostics,
             onBack = { sectionName = SettingsSection.ROOT.name },
             modifier = modifier,
         )
@@ -255,6 +290,12 @@ private fun SettingsRoot(
     onNavigate: (SettingsSection) -> Unit,
     onBack: () -> Unit = {},
     notificationNeeded: Boolean,
+    selectedExperience: AppExperience = AppExperience.LYRUNE,
+    onOpenExperiencePicker: () -> Unit = {},
+    onOpenEqualizerAndSignal: () -> Unit = {},
+    onOpenSignalPath: () -> Unit = {},
+    onOpenRewindDeck: () -> Unit = {},
+    onOpenRescueDiagnostics: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(modifier, contentPadding = PaddingValues(16.dp, 20.dp, 16.dp, 40.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -279,6 +320,12 @@ private fun SettingsRoot(
             }
         }
         item {
+            ExperienceSelectorCard(
+                selectedExperience = selectedExperience,
+                onOpenPicker = onOpenExperiencePicker,
+            )
+        }
+        item {
             GlassCard(Modifier.fillMaxWidth()) {
                 Column {
                     NavRow(Icons.Default.Palette, stringResource(R.string.appearance), stringResource(R.string.appearance_summary)) { onNavigate(SettingsSection.APPEARANCE) }
@@ -294,6 +341,39 @@ private fun SettingsRoot(
                     NavRow(Icons.Default.PrivacyTip, stringResource(R.string.privacy), stringResource(R.string.privacy_summary)) { onNavigate(SettingsSection.PRIVACY) }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(0.42f))
                     NavRow(Icons.Default.Info, stringResource(R.string.about), stringResource(R.string.about_summary)) { onNavigate(SettingsSection.ABOUT) }
+                }
+            }
+        }
+        item {
+            GlassCard(Modifier.fillMaxWidth()) {
+                Column {
+                    NavRow(
+                        Icons.Rounded.Equalizer,
+                        "Equalizer & Tone Pad",
+                        "10-band DSP, reverb, loudness & pitch/speed",
+                        onOpenEqualizerAndSignal,
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(0.42f))
+                    NavRow(
+                        Icons.Rounded.GraphicEq,
+                        "Audio Signal Path",
+                        "Bit-depth, sample rate & live output route",
+                        onOpenSignalPath,
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(0.42f))
+                    NavRow(
+                        Icons.Rounded.History,
+                        "Rewind Story Deck",
+                        "Interactive listening stats & top tracks story",
+                        onOpenRewindDeck,
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(0.42f))
+                    NavRow(
+                        Icons.Rounded.BugReport,
+                        "Rescue & Diagnostics",
+                        "Runtime health logs & full JSON backup",
+                        onOpenRescueDiagnostics,
+                    )
                 }
             }
         }
@@ -386,6 +466,8 @@ private fun AppearanceSection(
     onRemoveCustomIcon: () -> Unit = {},
     youtubeLyricsTranslation: Boolean = false,
     onYoutubeLyricsTranslationChange: (Boolean) -> Unit = {},
+    selectedExperience: AppExperience = AppExperience.LYRUNE,
+    onOpenExperiencePicker: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -399,6 +481,14 @@ private fun AppearanceSection(
                 TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
                 Text(stringResource(R.string.appearance), style = MaterialTheme.typography.headlineMedium, color = colors.onBackground)
             }
+        }
+
+        // ── App Experience Selector ────────────────────────────────────────────
+        item {
+            ExperienceSelectorCard(
+                selectedExperience = selectedExperience,
+                onOpenPicker = onOpenExperiencePicker,
+            )
         }
 
         // ── App Launcher Icon & Custom Display Name ─────────────────────────
@@ -1476,6 +1566,8 @@ private fun AboutSection(
     activeAppIconAlias: String = "default",
     useCustomAppIcon: Boolean = false,
     customAppIconPath: String? = null,
+    onOpenSignalPath: () -> Unit = {},
+    onOpenRescueDiagnostics: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1533,6 +1625,24 @@ private fun AboutSection(
                 Spacer(Modifier.height(4.dp))
                 Text(stringResource(R.string.audio_chain), style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
                 Text(stringResource(R.string.audio_chain_value), style = MaterialTheme.typography.bodySmall, color = colors.onSurface.copy(0.70f))
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    FilledTonalButton(
+                        onClick = onOpenSignalPath,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Signal Path")
+                    }
+                    FilledTonalButton(
+                        onClick = onOpenRescueDiagnostics,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text("Rescue Logs")
+                    }
+                }
             }
         }
         item {
@@ -1544,6 +1654,64 @@ private fun AboutSection(
 }
 
 // ─── Shared composables ───────────────────────────────────────────────────────
+@Composable
+private fun ExperienceSelectorCard(
+    selectedExperience: AppExperience,
+    onOpenPicker: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val displayLabel = when (selectedExperience) {
+        AppExperience.LYRUNE -> "Lyrune Studio"
+        AppExperience.BITCHORD -> "BitChord Modern"
+        AppExperience.CUBIC -> "Cubic Dynamic"
+        AppExperience.LASTWAVE -> "LastWave Native"
+    }
+    SettingsCard(stringResource(R.string.app_experience)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.primary.copy(alpha = 0.16f)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = displayLabel,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.onSurface,
+                )
+                Text(
+                    text = selectedExperience.tagline,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(Modifier.height(4.dp))
+        Button(
+            onClick = onOpenPicker,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text("Switch Experience")
+        }
+    }
+}
+
 @Composable
 private fun SettingsCard(title: String, content: @Composable ColumnScope.() -> Unit) {
     GlassCard(Modifier.fillMaxWidth()) {

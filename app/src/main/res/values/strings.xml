@@ -568,4 +568,5 @@
     <string name="pin_shortcut_unsupported">Your launcher does not support pinning custom shortcuts</string>
     <string name="app_branding_note">Preset icons update the system launcher icon. Custom photos and custom names update the app interface, recents screen, and home-screen shortcuts.</string>
     <string name="remove_custom_icon">Remove custom icon</string>
+    <string name="app_experience">App Experience</string>
 </resources>

@@ -576,4 +576,5 @@
     <string name="pin_shortcut_unsupported">مشغل التطبيقات لا يدعم تثبيت اختصارات مخصصة</string>
     <string name="app_branding_note">الأيقونات الجاهزة تغيّر أيقونة التطبيق في النظام. الصور والأسماء المخصصة تحدث واجهة التطبيق وشاشة التطبيقات الأخيرة واختصارات الشاشة الرئيسية.</string>
     <string name="remove_custom_icon">إزالة الأيقونة المخصصة</string>
+    <string name="app_experience">واجهة التطبيق</string>
 </resources>

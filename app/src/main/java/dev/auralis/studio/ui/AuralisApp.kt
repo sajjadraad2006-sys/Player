@@ -1,6 +1,9 @@
 package dev.auralis.studio.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import android.os.Build
 import dev.auralis.studio.core.model.Track
@@ -93,7 +96,12 @@ import dev.auralis.studio.settings.AppIconManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import dev.auralis.studio.core.model.AppExperience
+import dev.auralis.studio.core.model.AudioDspState
+import dev.auralis.studio.core.model.ListeningStatsSummary
 import dev.auralis.studio.core.model.LyricsUiState
+import dev.auralis.studio.core.model.PitchMath
+import dev.auralis.studio.core.model.RewindStorySlide as ModelRewindStorySlide
 import dev.auralis.studio.designsystem.AuralisBackground
 import dev.auralis.studio.designsystem.AuralisTheme
 import dev.auralis.studio.designsystem.LocalAuralisTokens
@@ -101,6 +109,19 @@ import dev.auralis.studio.designsystem.LocalAuralisControlColors
 import dev.auralis.studio.designsystem.rememberArtworkPalette
 import dev.auralis.studio.ui.components.GlassCard
 import dev.auralis.studio.ui.components.MiniPlayer
+import dev.auralis.studio.ui.experience.bitchord.BitChordExperienceRoot
+import dev.auralis.studio.ui.experience.cubic.CubicExperienceRoot
+import dev.auralis.studio.ui.experience.lastwave.LastWaveExperienceRoot
+import dev.auralis.studio.ui.experience.shared.EqPresetOption
+import dev.auralis.studio.ui.experience.shared.EqualizerAndSignalDialog
+import dev.auralis.studio.ui.experience.shared.EqualizerControlState
+import dev.auralis.studio.ui.experience.shared.RescueDiagnosticsDialog
+import dev.auralis.studio.ui.experience.shared.ReverbPresetOption
+import dev.auralis.studio.ui.experience.shared.RewindStoryDeckDialog
+import dev.auralis.studio.ui.experience.shared.RewindStorySlide as UiRewindStorySlide
+import dev.auralis.studio.ui.experience.shared.SignalPathDialog
+import dev.auralis.studio.ui.experience.shared.SignalPathSnapshot
+import dev.auralis.studio.ui.experience.shared.SignalVerdict
 import dev.auralis.studio.ui.screens.AudioLabScreen
 import dev.auralis.studio.ui.screens.HomeScreen
 import dev.auralis.studio.ui.screens.LibraryScreen
@@ -109,8 +130,13 @@ import dev.auralis.studio.ui.screens.SearchScreen
 import dev.auralis.studio.ui.screens.SettingsScreen
 import dev.auralis.studio.ui.sheets.AudioEffectsSheet
 import dev.auralis.studio.ui.sheets.RecommendationsSheet
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.sp
+import kotlin.math.roundToInt
 
 private enum class MainDestination { HOME, LIBRARY, SEARCH, AUDIO_LAB, SETTINGS }
 
@@ -183,7 +209,13 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
     val useCustomAppIcon = currentShellPrefs.useCustomAppIcon
     val youtubeLyricsTranslation = currentShellPrefs.youtubeLyricsTranslation
     val hasMoreOnline by viewModel.hasMoreOnline.collectAsStateWithLifecycle()
-
+    val collectedExperience by viewModel.selectedExperience.collectAsStateWithLifecycle()
+    val selectedExperience = if (collectedExperience == currentShellPrefs.selectedExperience) {
+        collectedExperience
+    } else {
+        currentShellPrefs.selectedExperience
+    }
+    val hostActivity = remember(context) { context.findActivity() }
     val effectiveAppName = appDisplayName.takeIf { it.isNotBlank() } ?: stringResource(R.string.app_name)
 
     fun hasAudioPermissionNow(): Boolean {
@@ -226,6 +258,23 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
     var recommendationMixTracks by remember { mutableStateOf<List<Track>>(emptyList()) }
     var welcomeDismissed by rememberSaveable { mutableStateOf(false) }
     var pendingNotificationAfterAudio by rememberSaveable { mutableStateOf(false) }
+    var showBrandReveal by rememberSaveable { mutableStateOf(true) }
+    var showLyruneEqualizer by rememberSaveable { mutableStateOf(false) }
+    var showLyruneSignalPath by rememberSaveable { mutableStateOf(false) }
+    var showLyruneRewindDeck by rememberSaveable { mutableStateOf(false) }
+    var showLyruneDiagnostics by rememberSaveable { mutableStateOf(false) }
+    var lyruneDiagnosticsBackupJson by remember { mutableStateOf("{}") }
+
+    LaunchedEffect(Unit) {
+        delay(550)
+        showBrandReveal = false
+    }
+
+    LaunchedEffect(showLyruneDiagnostics) {
+        if (showLyruneDiagnostics) {
+            lyruneDiagnosticsBackupJson = runCatching { viewModel.exportFullBackupJson() }.getOrDefault("{}")
+        }
+    }
     val destination = runCatching { MainDestination.valueOf(destinationName) }.getOrDefault(MainDestination.HOME)
     val artworkPalette = rememberArtworkPalette(currentTrack?.artworkUri)
     val snackbar = remember { SnackbarHostState() }
@@ -279,12 +328,13 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
     }
     val chooseFolder = { folderLauncher.launch(null) }
 
-    LaunchedEffect(effectiveAppName, activeAppIconAlias, useCustomAppIcon, customAppIconPath) {
+    LaunchedEffect(appDisplayName, activeAppIconAlias, useCustomAppIcon, customAppIconPath, selectedExperience) {
         (context as? MainActivity)?.updateTaskBranding(
-            displayName = effectiveAppName,
+            displayName = appDisplayName,
             activeAliasId = activeAppIconAlias,
             useCustomIcon = useCustomAppIcon,
             customIconPath = customAppIconPath,
+            selectedExperience = selectedExperience,
         )
     }
 
@@ -296,34 +346,15 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
         viewModel.setVisualizerActive(playerVisible)
     }
 
-    AuralisTheme(theme, artworkPalette) {
-        AuralisBackground(Modifier.fillMaxSize()) {
-            if (!currentShellPrefs.hasCompletedOnboarding && !audioPermissionGranted && folders.isEmpty() && !welcomeDismissed) {
-                FirstLaunchWelcomeDialog(
-                    appName = effectiveAppName,
-                    onGrant = {
-                        welcomeDismissed = true
-                        coroutineScope.launch { settingsRepo.setHasCompletedOnboarding(true) }
-                        if (!audioPermissionGranted) {
-                            pendingNotificationAfterAudio = Build.VERSION.SDK_INT >= 33 && !notificationPermissionGranted
-                            requestMusicPermission()
-                        } else if (Build.VERSION.SDK_INT >= 33 && !notificationPermissionGranted) {
-                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    },
-                    onChooseFolder = {
-                        welcomeDismissed = true
-                        coroutineScope.launch { settingsRepo.setHasCompletedOnboarding(true) }
-                        chooseFolder()
-                    },
-                    onDismiss = {
-                        welcomeDismissed = true
-                        coroutineScope.launch { settingsRepo.setHasCompletedOnboarding(true) }
-                    },
-                )
-            }
-
-            Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize()) {
+        when (selectedExperience) {
+            AppExperience.BITCHORD -> BitChordExperienceRoot(viewModel = viewModel)
+            AppExperience.CUBIC -> CubicExperienceRoot(viewModel = viewModel)
+            AppExperience.LASTWAVE -> LastWaveExperienceRoot(viewModel = viewModel)
+            AppExperience.LYRUNE -> {
+                AuralisTheme(theme, artworkPalette) {
+                    AuralisBackground(Modifier.fillMaxSize()) {
+                        Box(Modifier.fillMaxSize()) {
                 BackHandler(enabled = destination == MainDestination.SETTINGS) {
                     destinationName = MainDestination.HOME.name
                 }
@@ -550,6 +581,17 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                                 onYoutubeLyricsTranslationChange = { enabled ->
                                     coroutineScope.launch { settingsRepo.setYoutubeLyricsTranslation(enabled) }
                                 },
+                                selectedExperience = selectedExperience,
+                                onSwitchExperience = { nextExp ->
+                                    viewModel.switchExperience(nextExp, hostActivity, restartImmediately = true)
+                                },
+                                onOpenEqualizerAndSignal = { showLyruneEqualizer = true },
+                                onOpenSignalPath = {
+                                    viewModel.refreshAudioRoute()
+                                    showLyruneSignalPath = true
+                                },
+                                onOpenRewindDeck = { showLyruneRewindDeck = true },
+                                onOpenRescueDiagnostics = { showLyruneDiagnostics = true },
                                 modifier = commonModifier,
                             )
                             MainDestination.AUDIO_LAB -> AudioLabScreen(
@@ -706,7 +748,117 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                         viewModel.addToQueue(trk)
                     },
                 )
+
+                if (showLyruneEqualizer) {
+                    val dspState by viewModel.audioDspState.collectAsStateWithLifecycle()
+                    val eqState = remember(dspState, sleepRemaining) {
+                        mapLyruneDspToEqualizerState(dspState, sleepRemaining)
+                    }
+                    EqualizerAndSignalDialog(
+                        state = eqState,
+                        onStateChange = { updated ->
+                            applyLyruneEqualizerState(viewModel, eqState, updated)
+                        },
+                        onOpenSignalPath = {
+                            showLyruneEqualizer = false
+                            viewModel.refreshAudioRoute()
+                            showLyruneSignalPath = true
+                        },
+                        onDismiss = { showLyruneEqualizer = false },
+                    )
+                }
+
+                if (showLyruneSignalPath) {
+                    val dspState by viewModel.audioDspState.collectAsStateWithLifecycle()
+                    val signalStages by viewModel.audioSignalPath.collectAsStateWithLifecycle()
+                    val snapshot = remember(signalStages, dspState, currentTrack) {
+                        buildLyruneSignalPathSnapshot(
+                            dsp = dspState,
+                            track = currentTrack,
+                            stageDetails = signalStages.map { "${it.stageName}: ${it.detail}" },
+                        )
+                    }
+                    SignalPathDialog(
+                        snapshot = snapshot,
+                        onDismiss = { showLyruneSignalPath = false },
+                    )
+                }
+
+                if (showLyruneRewindDeck) {
+                    val rewindSlides by viewModel.rewindSlides.collectAsStateWithLifecycle()
+                    val listeningStats by viewModel.listeningStats.collectAsStateWithLifecycle()
+                    val uiSlides = remember(rewindSlides, listeningStats) {
+                        mapLyruneRewindSlides(rewindSlides, listeningStats)
+                    }
+                    RewindStoryDeckDialog(
+                        slides = uiSlides,
+                        onDismiss = { showLyruneRewindDeck = false },
+                    )
+                }
+
+                if (showLyruneDiagnostics) {
+                    val dspState by viewModel.audioDspState.collectAsStateWithLifecycle()
+                    val signalStages by viewModel.audioSignalPath.collectAsStateWithLifecycle()
+                    val logs = remember(dspState, playback, tracks.size, signalStages) {
+                        buildList {
+                            add("Experience: ${selectedExperience.id} (${selectedExperience.title})")
+                            add("Tracks indexed: ${tracks.size} · Playlists: ${playlists.size} · Downloads: ${downloads.size}")
+                            add("Playback connected: ${playback.connected} · Playing: ${playback.isPlaying} · Queue: ${playback.queue.size}")
+                            add("Audio Route: ${dspState.outputRouteLabel} (${dspState.sampleRateHz} Hz / ${dspState.bitDepth}-bit)")
+                            add("DSP EQ: ${dspState.eqEnabled} (${dspState.eqPresetName}) · Automix: ${dspState.automixEnabled}")
+                            signalStages.forEach { st ->
+                                add("[Signal] ${st.stageName}: ${st.title} — ${st.detail}")
+                            }
+                            playback.error?.let { add("[ERROR] Playback error: $it") }
+                        }
+                    }
+                    RescueDiagnosticsDialog(
+                        logs = logs,
+                        backupJson = lyruneDiagnosticsBackupJson,
+                        onDismiss = { showLyruneDiagnostics = false },
+                    )
+                }
             }
+        }
+    }
+            }
+        }
+
+        if (!currentShellPrefs.hasCompletedOnboarding && !audioPermissionGranted && folders.isEmpty() && !welcomeDismissed) {
+            AuralisTheme(theme, artworkPalette) {
+                FirstLaunchWelcomeDialog(
+                    appName = appDisplayName.takeIf { it.isNotBlank() } ?: selectedExperience.title,
+                    onGrant = {
+                        welcomeDismissed = true
+                        coroutineScope.launch { settingsRepo.setHasCompletedOnboarding(true) }
+                        if (!audioPermissionGranted) {
+                            pendingNotificationAfterAudio = Build.VERSION.SDK_INT >= 33 && !notificationPermissionGranted
+                            requestMusicPermission()
+                        } else if (Build.VERSION.SDK_INT >= 33 && !notificationPermissionGranted) {
+                            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    },
+                    onChooseFolder = {
+                        welcomeDismissed = true
+                        coroutineScope.launch { settingsRepo.setHasCompletedOnboarding(true) }
+                        chooseFolder()
+                    },
+                    onDismiss = {
+                        welcomeDismissed = true
+                        coroutineScope.launch { settingsRepo.setHasCompletedOnboarding(true) }
+                    },
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = showBrandReveal,
+            exit = fadeOut(animationSpec = tween(260)),
+        ) {
+            ColdStartBrandRevealOverlay(
+                experience = selectedExperience,
+                customDisplayName = appDisplayName,
+            )
         }
     }
 }
@@ -835,5 +987,207 @@ private fun AuralisBottomNavBar(
             }
         }
     }
+}
+
+@Composable
+private fun ColdStartBrandRevealOverlay(
+    experience: AppExperience,
+    customDisplayName: String,
+) {
+    val accentColor = remember(experience.accentHex) {
+        parseBrandHexColor(experience.accentHex, Color(0xFFA78BFA))
+    }
+    val backdropColor = remember(experience.defaultDarkHex) {
+        parseBrandHexColor(experience.defaultDarkHex, Color(0xFF090A12))
+    }
+    val brandText = customDisplayName.trim().ifBlank { experience.brandLogoText }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        accentColor.copy(alpha = 0.24f),
+                        backdropColor,
+                        backdropColor,
+                    ),
+                ),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.padding(horizontal = 32.dp),
+        ) {
+            Text(
+                text = brandText,
+                color = Color.White,
+                fontSize = 36.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 1.5.sp,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = experience.tagline,
+                color = Color.White.copy(alpha = 0.68f),
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
+private fun parseBrandHexColor(hex: String, fallback: Color): Color {
+    val cleaned = hex.trim().removePrefix("#")
+    val parsed = cleaned.toLongOrNull(16) ?: return fallback
+    return when (cleaned.length) {
+        6 -> Color(0xFF000000L or parsed)
+        8 -> Color(parsed)
+        else -> fallback
+    }
+}
+
+private fun mapLyruneDspToEqualizerState(
+    dsp: AudioDspState,
+    sleepRemainingMs: Long?,
+): EqualizerControlState {
+    val bandCount = if (dsp.bandLevelsDb.size == 7) 7 else 10
+    val presetId = EqPresetOption.BuiltIn.firstOrNull {
+        it.name.equals(dsp.eqPresetName, ignoreCase = true)
+    }?.id ?: "flat"
+    val reverb = ReverbPresetOption.entries.getOrElse(dsp.reverbPreset) { ReverbPresetOption.NONE }
+    return EqualizerControlState(
+        enabled = dsp.eqEnabled,
+        bandCount = bandCount,
+        bandsDb = dsp.bandLevelsDb,
+        activePresetId = presetId,
+        tonePadX = (dsp.tonePadX * 5f).roundToInt().coerceIn(-5, 5),
+        tonePadY = (dsp.tonePadY * 5f).roundToInt().coerceIn(-5, 5),
+        bassBoost = (dsp.bassBoostStrength / 1000f).coerceIn(0f, 1f),
+        reverbPreset = reverb,
+        loudness = (dsp.loudnessGainMb / 1500f).coerceIn(0f, 1f),
+        balance = dsp.balanceLR.coerceIn(-1f, 1f),
+        speed = dsp.speed.coerceIn(0.25f, 3.0f),
+        pitchSemitones = PitchMath.factorToSemitones(dsp.pitch).coerceIn(-12f, 12f),
+        crossfadeSeconds = dsp.crossfadeSeconds.toFloat(),
+        skipSilence = dsp.skipSilenceEnabled,
+        sleepTimerMinutes = sleepRemainingMs?.let { ((it / 60_000L) + 1).toInt() },
+        sleepAfterCurrentTrack = dsp.sleepAfterCurrentTrack,
+    )
+}
+
+private fun applyLyruneEqualizerState(
+    viewModel: MainViewModel,
+    prev: EqualizerControlState,
+    next: EqualizerControlState,
+) {
+    if (prev.enabled != next.enabled) viewModel.updateDspEqEnabled(next.enabled)
+    if (prev.bandsDb != next.bandsDb || prev.activePresetId != next.activePresetId) {
+        val presetName = EqPresetOption.BuiltIn.firstOrNull { it.id == next.activePresetId }?.name ?: "Custom"
+        viewModel.updateDspBandLevels(next.bandsDb, presetName)
+    }
+    if (prev.tonePadX != next.tonePadX || prev.tonePadY != next.tonePadY) {
+        viewModel.updateDspTonePad(next.tonePadX / 5f, next.tonePadY / 5f)
+    }
+    if (prev.bassBoost != next.bassBoost) {
+        viewModel.updateDspBassBoost((next.bassBoost * 1000f).roundToInt())
+    }
+    if (prev.reverbPreset != next.reverbPreset) {
+        viewModel.updateDspReverbPreset(next.reverbPreset.ordinal)
+    }
+    if (prev.loudness != next.loudness) {
+        viewModel.updateDspLoudness((next.loudness * 1500f).roundToInt())
+    }
+    if (prev.balance != next.balance) {
+        viewModel.updateDspBalance(next.balance)
+    }
+    if (prev.speed != next.speed) {
+        viewModel.updateDspSpeed(next.speed)
+    }
+    if (prev.pitchSemitones != next.pitchSemitones) {
+        viewModel.updateDspPitch(PitchMath.semitonesToFactor(next.pitchSemitones))
+    }
+    if (prev.crossfadeSeconds != next.crossfadeSeconds) {
+        viewModel.updateDspCrossfadeSeconds(next.crossfadeSeconds.roundToInt())
+    }
+    if (prev.skipSilence != next.skipSilence) {
+        viewModel.updateDspSkipSilence(next.skipSilence)
+    }
+    if (prev.sleepAfterCurrentTrack != next.sleepAfterCurrentTrack && next.sleepAfterCurrentTrack) {
+        viewModel.startSleepTimerEndOfTrack()
+    } else if (prev.sleepTimerMinutes != next.sleepTimerMinutes) {
+        val mins = next.sleepTimerMinutes
+        if (mins != null) viewModel.startSleepTimer(mins) else viewModel.cancelSleepTimer()
+    }
+}
+
+private fun buildLyruneSignalPathSnapshot(
+    dsp: AudioDspState,
+    track: Track?,
+    stageDetails: List<String>,
+): SignalPathSnapshot {
+    val codec = when {
+        track?.mimeType?.contains("flac", true) == true -> "FLAC Lossless"
+        track?.mimeType?.contains("wav", true) == true -> "WAV Uncompressed PCM"
+        track?.uri?.startsWith("http") == true -> "Adaptive Lossless / AAC Stream"
+        else -> track?.mimeType ?: "Local PCM / Audio"
+    }
+    val verdict = when {
+        !dsp.eqEnabled && !dsp.spatialEnabled && dsp.bassBoostStrength == 0 -> SignalVerdict.BIT_PERFECT
+        dsp.eqEnabled || dsp.spatialEnabled -> SignalVerdict.ENHANCED
+        else -> SignalVerdict.DIRECT
+    }
+    return SignalPathSnapshot(
+        verdict = verdict,
+        sourceCodec = codec,
+        sourceSampleRateHz = dsp.sampleRateHz,
+        sourceBitDepth = dsp.bitDepth,
+        sourceBitrateKbps = if (dsp.bitDepth >= 24) 2304 else 1411,
+        decoderName = "Media3 / ExoPlayer Float32",
+        decoderFormat = "32-bit Float PCM",
+        dspEnabled = dsp.eqEnabled || dsp.spatialEnabled || dsp.bassBoostStrength > 0,
+        dspSummary = if (dsp.eqEnabled) "${dsp.bandLevelsDb.size}-Band EQ (${dsp.eqPresetName})" else stageDetails.firstOrNull() ?: "Direct Bypass",
+        outputDevice = dsp.outputRouteLabel,
+        outputSampleRateHz = dsp.sampleRateHz,
+        outputBitDepth = dsp.bitDepth,
+    )
+}
+
+private fun mapLyruneRewindSlides(
+    slides: List<ModelRewindStorySlide>,
+    stats: ListeningStatsSummary,
+): List<UiRewindStorySlide> {
+    if (slides.isEmpty()) {
+        val totalMinutes = stats.totalListenMs / 60_000L
+        return listOf(
+            UiRewindStorySlide(
+                eyebrow = "YOUR SOUND",
+                headline = "${stats.totalPlays} total plays",
+                metricValue = "$totalMinutes min",
+                caption = stats.topArtists.firstOrNull()?.let { "Top artist: ${it.artist}" }
+                    ?: "Keep listening to unlock your Rewind story!",
+                gradientStart = Color(0xFFA78BFA),
+                gradientEnd = Color(0xFF1A1024),
+            ),
+        )
+    }
+    return slides.map { s ->
+        UiRewindStorySlide(
+            eyebrow = s.kind.name.replace('_', ' '),
+            headline = s.headline,
+            metricValue = s.primaryMetric,
+            caption = s.secondaryText,
+            gradientStart = parseBrandHexColor(s.accentHex, Color(0xFFA78BFA)),
+            gradientEnd = parseBrandHexColor(s.backgroundHex, Color(0xFF1A1024)),
+        )
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 

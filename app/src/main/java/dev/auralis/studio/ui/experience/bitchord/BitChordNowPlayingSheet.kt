@@ -1361,7 +1361,7 @@ private fun BitChordLyricsPanel(
                                 )
                             } else {
                                 Text(
-                                    text = line.text.ifBlank { "♪ ♪ ♪" },
+                                    text = line.text.ifBlank { "..." },
                                     fontSize = ((if (isActive) 24f else 20f) * fontScale).sp,
                                     lineHeight = ((if (isActive) 32f else 27f) * fontScale).sp,
                                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,

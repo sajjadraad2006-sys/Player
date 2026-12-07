@@ -1112,7 +1112,7 @@ private fun CubicLyricsFullPanel(
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
                                 Text(
-                                    text = line.text.ifBlank { "♪" },
+                                    text = line.text.ifBlank { "..." },
                                     color = if (isActive) Color.White else fgSecondary,
                                     fontSize = (if (isActive) 21f else 17f * fontScale).sp,
                                     fontWeight = if (isActive) FontWeight.Black else FontWeight.Medium,
@@ -1267,7 +1267,7 @@ private fun CubicCommentsDialog(
                                 }
                                 Text(c.text, style = MaterialTheme.typography.bodySmall, color = palette.text)
                                 if (c.likeCountText.isNotBlank()) {
-                                    Text("♥ ${c.likeCountText}", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
+                                    Text("${c.likeCountText} likes", style = MaterialTheme.typography.labelSmall, color = palette.textSecondary)
                                 }
                             }
                         }

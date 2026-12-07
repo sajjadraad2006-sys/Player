@@ -425,7 +425,7 @@ fun LastWavePlayerHost(
                                 onDoubleTapLike = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     onToggleLike()
-                                    doubleTapHint = if (!isLiked) "Liked ♥" else "Unliked"
+                                    doubleTapHint = if (!isLiked) "Liked" else "Unliked"
                                 },
                             )
                         }
