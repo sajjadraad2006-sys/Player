@@ -12,8 +12,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dev.auralis.studio.core.model.AppearanceMode
+import dev.auralis.studio.core.model.AppExperience
 import dev.auralis.studio.core.model.AudioConfig
 import dev.auralis.studio.core.model.ChannelMode
+import dev.auralis.studio.core.model.ExperienceUiPreferences
 import dev.auralis.studio.core.model.OrbitDirection
 import dev.auralis.studio.core.model.PitchTempoMode
 import dev.auralis.studio.core.model.ThemeSettings
@@ -25,15 +27,20 @@ import dev.auralis.studio.core.model.HomeLayoutStyle
 import dev.auralis.studio.core.model.HomeLayoutSettings
 import dev.auralis.studio.core.model.VisualQuality
 import dev.auralis.studio.online.DownloadQuality
+import dev.auralis.studio.settings.ExperiencePreferenceStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 
 private val Context.settingsDataStore by preferencesDataStore(
     name = "auralis_settings",
     corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() },
 )
 
-class SettingsRepository(private val context: Context) {
+class SettingsRepository(private val context: Context) : ExperiencePreferenceStore {
     private object Keys {
         val dsp = booleanPreferencesKey("dsp")
         val pitch = floatPreferencesKey("pitch")
@@ -94,6 +101,8 @@ class SettingsRepository(private val context: Context) {
         val useCustomAppIcon = booleanPreferencesKey("use_custom_app_icon")
         val hasCompletedOnboarding = booleanPreferencesKey("has_completed_onboarding")
         val youtubeLyricsTranslation = booleanPreferencesKey("youtube_lyrics_translation")
+        val selectedExperience = stringPreferencesKey("selected_experience")
+        val experienceUiPrefs = stringPreferencesKey("experience_ui_prefs_json")
     }
 
     val appShellPreferences: Flow<AppShellPreferences> = context.settingsDataStore.data.map { preferences ->
@@ -168,6 +177,88 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { preferences ->
             preferences[Keys.youtubeLyricsTranslation] = enabled
         }
+    }
+
+    val selectedExperience: Flow<AppExperience> = context.settingsDataStore.data.map { preferences ->
+        parseSelectedExperience(preferences)
+    }
+
+    override suspend fun setSelectedExperience(experience: AppExperience) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[Keys.selectedExperience] = experience.id
+        }
+    }
+
+    val experienceUiPreferences: Flow<ExperienceUiPreferences> = context.settingsDataStore.data.map { preferences ->
+        parseExperienceUiPreferences(preferences)
+    }
+
+    suspend fun setExperienceUiPreferences(prefs: ExperienceUiPreferences) {
+        val coerced = prefs.coerced()
+        val encoded = experienceJson.encodeToString(coerced)
+        context.settingsDataStore.edit { preferences ->
+            preferences[Keys.experienceUiPrefs] = encoded
+        }
+    }
+
+    suspend fun exportSettingsJson(): String {
+        val p = context.settingsDataStore.data.first()
+        val theme = p.toThemeSettings()
+        val snapshot = SettingsBackupSnapshot(
+            selectedExperience = parseSelectedExperience(p).id,
+            experienceUiPrefs = parseExperienceUiPreferences(p),
+            appDisplayName = p[Keys.appDisplayName].orEmpty(),
+            themeStyle = theme.style.name,
+            appearance = theme.appearance.name,
+            accentArgb = theme.accentArgb,
+            secondaryArgb = theme.secondaryArgb,
+            glassAlpha = theme.glassAlpha,
+            cornerRadius = theme.cornerRadius,
+            animationScale = theme.animationScale,
+            visualQuality = theme.visualQuality.name,
+            cornerStyle = theme.cornerStyle.name,
+            animationStyle = theme.animationStyle.name,
+            blurStrength = theme.blurStrength,
+            backgroundDim = theme.backgroundDim,
+            backgroundArtwork = theme.backgroundArtwork,
+            hapticFeedback = theme.hapticFeedback,
+            minimumDurationMs = p[Keys.minimumDuration] ?: 15_000L,
+            downloadQuality = enumValue(p[Keys.downloadQuality], DownloadQuality.BEST_AVAILABLE).name,
+            youtubeLyricsTranslation = p[Keys.youtubeLyricsTranslation] ?: false,
+        )
+        return experienceJson.encodeToString(snapshot)
+    }
+
+    suspend fun restoreSettingsJson(jsonText: String): Boolean {
+        val snapshot = runCatching {
+            experienceJson.decodeFromString<SettingsBackupSnapshot>(jsonText.trim())
+        }.getOrNull() ?: return false
+
+        context.settingsDataStore.edit { p ->
+            p[Keys.selectedExperience] = AppExperience.fromId(snapshot.selectedExperience).id
+            p[Keys.experienceUiPrefs] = experienceJson.encodeToString(snapshot.experienceUiPrefs.coerced())
+            if (snapshot.appDisplayName.isNotBlank()) {
+                p[Keys.appDisplayName] = snapshot.appDisplayName.trim()
+            }
+            p[Keys.theme] = snapshot.themeStyle
+            p[Keys.appearance] = snapshot.appearance
+            p[Keys.accent] = snapshot.accentArgb
+            p[Keys.secondaryAccent] = snapshot.secondaryArgb
+            p[Keys.glassAlpha] = snapshot.glassAlpha
+            p[Keys.radius] = snapshot.cornerRadius
+            p[Keys.animation] = snapshot.animationScale
+            p[Keys.visualQuality] = snapshot.visualQuality
+            p[Keys.cornerStyle] = snapshot.cornerStyle
+            p[Keys.animationStyle] = snapshot.animationStyle
+            p[Keys.blurStrength] = snapshot.blurStrength
+            p[Keys.backgroundDim] = snapshot.backgroundDim
+            p[Keys.backgroundArtwork] = snapshot.backgroundArtwork
+            p[Keys.hapticFeedback] = snapshot.hapticFeedback
+            p[Keys.minimumDuration] = snapshot.minimumDurationMs.coerceAtLeast(0L)
+            p[Keys.downloadQuality] = snapshot.downloadQuality
+            p[Keys.youtubeLyricsTranslation] = snapshot.youtubeLyricsTranslation
+        }
+        return true
     }
 
     val homeLayoutSettings: Flow<HomeLayoutSettings> = context.settingsDataStore.data.map { p ->
@@ -378,6 +469,22 @@ class SettingsRepository(private val context: Context) {
         value?.let { runCatching { enumValueOf<T>(it) }.getOrNull() } ?: fallback
 
     companion object {
+        private val experienceJson = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            encodeDefaults = true
+        }
+
+        internal fun parseSelectedExperience(preferences: Preferences): AppExperience =
+            AppExperience.fromId(preferences[Keys.selectedExperience])
+
+        internal fun parseExperienceUiPreferences(preferences: Preferences): ExperienceUiPreferences {
+            val raw = preferences[Keys.experienceUiPrefs]?.takeIf { it.isNotBlank() } ?: return ExperienceUiPreferences()
+            return runCatching {
+                experienceJson.decodeFromString<ExperienceUiPreferences>(raw).coerced()
+            }.getOrDefault(ExperienceUiPreferences())
+        }
+
         internal fun toAppShellPreferences(preferences: Preferences): AppShellPreferences {
             val customPath = preferences[Keys.customAppIconPath]?.takeIf(String::isNotBlank)
             val alias = preferences[Keys.activeAppIconAlias] ?: "default"
@@ -395,10 +502,35 @@ class SettingsRepository(private val context: Context) {
                 hasCompletedOnboarding = onboarding,
                 youtubeLyricsTranslation = preferences[Keys.youtubeLyricsTranslation] ?: false,
                 musicFolderUris = folders,
+                selectedExperience = parseSelectedExperience(preferences),
             )
         }
     }
 }
+
+@Serializable
+private data class SettingsBackupSnapshot(
+    val selectedExperience: String = AppExperience.LYRUNE.id,
+    val experienceUiPrefs: ExperienceUiPreferences = ExperienceUiPreferences(),
+    val appDisplayName: String = "",
+    val themeStyle: String = ThemeStyle.GLASS.name,
+    val appearance: String = AppearanceMode.SYSTEM.name,
+    val accentArgb: Long = 0xFFA78BFA,
+    val secondaryArgb: Long = 0xFF38BDF8,
+    val glassAlpha: Float = 0.16f,
+    val cornerRadius: Float = 24f,
+    val animationScale: Float = 1f,
+    val visualQuality: String = VisualQuality.BALANCED.name,
+    val cornerStyle: String = CornerStyle.BALANCED.name,
+    val animationStyle: String = AnimationStyle.SMOOTH.name,
+    val blurStrength: Float = 0.7f,
+    val backgroundDim: Float = 0.55f,
+    val backgroundArtwork: Boolean = true,
+    val hapticFeedback: Boolean = true,
+    val minimumDurationMs: Long = 15_000L,
+    val downloadQuality: String = DownloadQuality.BEST_AVAILABLE.name,
+    val youtubeLyricsTranslation: Boolean = false,
+)
 
 data class AppShellPreferences(
     val appDisplayName: String = "",
@@ -408,6 +540,7 @@ data class AppShellPreferences(
     val hasCompletedOnboarding: Boolean = false,
     val youtubeLyricsTranslation: Boolean = false,
     val musicFolderUris: Set<String> = emptySet(),
+    val selectedExperience: AppExperience = AppExperience.LYRUNE,
 )
 
 data class QueueSnapshot(
