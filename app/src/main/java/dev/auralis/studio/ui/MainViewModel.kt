@@ -1,5 +1,6 @@
 package dev.auralis.studio.ui
 
+import android.app.Activity
 import android.app.Application
 import android.app.DownloadManager
 import android.content.Context
@@ -9,7 +10,48 @@ import android.util.Log
 import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import dev.auralis.studio.audio.AudioDspController
+import dev.auralis.studio.core.model.AppExperience
+import dev.auralis.studio.core.model.AudioDspState
+import dev.auralis.studio.core.model.AudioSignalPathStage
+import dev.auralis.studio.core.model.DspEqPreset
+import dev.auralis.studio.core.model.ExperienceUiPreferences
+import dev.auralis.studio.core.model.ExternalPlaylistBundle
+import dev.auralis.studio.core.model.ListeningStatsSummary
+import dev.auralis.studio.core.model.LyricsLine
+import dev.auralis.studio.core.model.LyricsSource
+import dev.auralis.studio.core.model.MoodGenreCard
+import dev.auralis.studio.core.model.PlaylistPortabilityFormat
+import dev.auralis.studio.core.model.PortableTrackEntry
+import dev.auralis.studio.core.model.RewindStorySlide
+import dev.auralis.studio.core.model.SharedUrlResolution
+import dev.auralis.studio.core.model.SmartPlaylistKind
+import dev.auralis.studio.core.model.SmartPlaylistPreset
+import dev.auralis.studio.core.model.VideoCommentItem
+import dev.auralis.studio.library.StatsAndDiscoveryEngine
+import dev.auralis.studio.lyrics.LrcParser
+import dev.auralis.studio.settings.ExperienceSwitchController
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
 import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import dev.auralis.studio.AuralisApplication
 import dev.auralis.studio.R
 import dev.auralis.studio.core.database.DownloadEntity
@@ -165,10 +207,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val searchQuery = MutableStateFlow("")
     val isScanning = MutableStateFlow(false)
     val libraryError = MutableStateFlow<String?>(null)
-    val sleepTimerRemainingMs = MutableStateFlow<Long?>(null)
+    private val _sleepTimerRemainingMs = MutableStateFlow<Long?>(null)
+    val sleepTimerRemainingMs: StateFlow<Long?> = _sleepTimerRemainingMs.asStateFlow()
     private var sleepTimerJob: Job? = null
     private var audioSaveJob: Job? = null
     private var themeSaveJob: Job? = null
+
+    // ── Shared Experience, DSP, Stats/Rewind, Smart Playlists & Portability ───
+    val audioDspController = AudioDspController(
+        context = appContext,
+        scope = viewModelScope,
+        onPausePlayback = {
+            if (playbackState.value.isPlaying) {
+                playback.playPause()
+            }
+        },
+        onAudioConfigChanged = { updatedConfig ->
+            updateAudio(updatedConfig)
+        },
+    )
+    val audioDspState: StateFlow<AudioDspState> = audioDspController.state
+    val eqPresets: List<DspEqPreset> get() = audioDspController.eqPresets
+
+    val statsEngine = StatsAndDiscoveryEngine(appContext)
+    val moodGenreCards: List<MoodGenreCard> get() = statsEngine.moodGenreCards
+
+    val selectedExperience: StateFlow<AppExperience> = container.settings.selectedExperience
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AppExperience.LYRUNE)
+
+    val experienceUiPrefs: StateFlow<ExperienceUiPreferences> = container.settings.experienceUiPreferences
+        .stateIn(viewModelScope, SharingStarted.Eagerly, ExperienceUiPreferences())
+
+    private val _statsRevision = MutableStateFlow(0)
+    private var lastListenTickAtMs = 0L
+    private var lastTrackedUri: String? = null
+
+    private val _videoComments = MutableStateFlow<List<VideoCommentItem>>(emptyList())
+    val videoComments: StateFlow<List<VideoCommentItem>> = _videoComments.asStateFlow()
+    private val _isLoadingVideoComments = MutableStateFlow(false)
+    val isLoadingVideoComments: StateFlow<Boolean> = _isLoadingVideoComments.asStateFlow()
+
+    private val _sharedUrlResolution = MutableStateFlow<SharedUrlResolution?>(null)
+    val sharedUrlResolution: StateFlow<SharedUrlResolution?> = _sharedUrlResolution.asStateFlow()
+    private val _isResolvingSharedUrl = MutableStateFlow(false)
+    val isResolvingSharedUrl: StateFlow<Boolean> = _isResolvingSharedUrl.asStateFlow()
+
+    private val experienceSwitchController = ExperienceSwitchController(container.settings) {
+        _sharedUrlResolution.value = null
+        _videoComments.value = emptyList()
+        _lyricsCandidates.value = emptyList()
+        searchQuery.value = ""
+    }
+
+    private val commentsJson = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val commentsHttpClient by lazy {
+        HttpClient(OkHttp) {
+            expectSuccess = false
+            install(HttpTimeout) {
+                connectTimeoutMillis = 8_000
+                requestTimeoutMillis = 12_000
+                socketTimeoutMillis = 12_000
+            }
+        }
+    }
 
     // ── Online Search & Downloads ─────────────────────────────────────────────
     private val prefs = application.getSharedPreferences("aura_studio_prefs", Context.MODE_PRIVATE)
@@ -338,6 +439,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
+    val listeningStats: StateFlow<ListeningStatsSummary> = combine(
+        tracks,
+        dao.observeHistory(250),
+        _statsRevision,
+    ) { allTracks, roomHistory, _ ->
+        statsEngine.computeStatsSummary(allTracks, roomHistory)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ListeningStatsSummary())
+
+    val rewindSlides: StateFlow<List<RewindStorySlide>> = combine(
+        listeningStats,
+        tracks,
+    ) { summary, allTracks ->
+        statsEngine.generateRewindSlides(summary, allTracks)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val smartPlaylistPresets: StateFlow<List<SmartPlaylistPreset>> = combine(
+        tracks,
+        favorites,
+        dao.observeHistory(250),
+        downloadsDao.observeByStatus(DownloadStatus.COMPLETED.name),
+        _statsRevision,
+    ) { allTracks, favSet, roomHistory, completedDownloads, _ ->
+        val downloadedUris = completedDownloads.mapNotNull { it.trackUri.takeIf(String::isNotBlank) }.toSet()
+        statsEngine.generateSmartPlaylists(
+            allTracks = allTracks,
+            favorites = favSet,
+            roomHistory = roomHistory,
+            downloadedUris = downloadedUris,
+        )
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val audioSignalPath: StateFlow<List<AudioSignalPathStage>> = combine(
+        audioDspState,
+        currentPlayingTrack,
+        audioConfig,
+    ) { _, track, config ->
+        audioDspController.buildSignalPathStages(track, config)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), audioDspController.buildSignalPathStages(null))
+
     fun refreshRecommendations(track: Track?) {
         recommendationJob?.cancel()
         recommendationJob = viewModelScope.launch {
@@ -379,7 +522,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             audioConfig.value = container.settings.audioConfig.first()
+            audioDspController.syncFromAudioConfig(audioConfig.value)
             playback.applyAudioConfig(audioConfig.value)
+        }
+        viewModelScope.launch {
+            statsEngine.load()
+            _statsRevision.value += 1
+        }
+        viewModelScope.launch {
+            audioDspController.state.map { it.sleepTimerRemainingMs }.distinctUntilChanged().collect { remaining ->
+                _sleepTimerRemainingMs.value = remaining
+            }
         }
         viewModelScope.launch {
             container.settings.themeSettings.collect { settings ->
@@ -420,7 +573,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch {
             playbackState.collect { state ->
+                if (state.connected && playback.controllerInstance != null) {
+                    audioDspController.attachPlayer(playback.controllerInstance)
+                }
                 lyricsClock.update(state.positionMs, state.isPlaying, audioConfig.value.speed)
+
+                val currentUri = state.currentMediaItem?.mediaId
+                val nowMs = System.currentTimeMillis()
+                if (state.isPlaying && !currentUri.isNullOrBlank()) {
+                    if (lastTrackedUri == currentUri && lastListenTickAtMs > 0L) {
+                        val delta = (nowMs - lastListenTickAtMs).coerceIn(0L, 15_000L)
+                        if (delta >= 4_000L) {
+                            lastListenTickAtMs = nowMs
+                            val activeTrack = currentPlayingTrack.value
+                            viewModelScope.launch {
+                                statsEngine.addListenDuration(currentUri, delta, activeTrack, nowMs)
+                                _statsRevision.value += 1
+                            }
+                        }
+                    } else {
+                        lastTrackedUri = currentUri
+                        lastListenTickAtMs = nowMs
+                    }
+                } else {
+                    lastListenTickAtMs = 0L
+                }
 
                 // Just-In-Time Continuous Autoplay & Lookahead Resolution (N+1)
                 if ((_autoplayEnabled.value || _activePlaylistSession.value != null) && state.isPlaying) {
@@ -808,6 +985,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun onTrackTransitioned(track: Track?) {
         if (track != null) {
             lastResolvedTrackIdentity = null
+            lastTrackedUri = track.uri
+            lastListenTickAtMs = System.currentTimeMillis()
+            viewModelScope.launch {
+                statsEngine.recordPlayEvent(track, listenDurationMs = 0L)
+                _statsRevision.value += 1
+            }
             playedOnlineIdentities.add(track.uri)
             resolvedOnlineTracks[track.uri]?.let {
                 currentPlayingOnlineTrack.value = it
@@ -1204,6 +1387,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateAudio(config: AudioConfig) {
         audioConfig.value = config
+        audioDspController.syncFromAudioConfig(config)
         playback.applyAudioConfig(config)
         lyricsClock.onSpeedChanged(config.speed, playbackState.value.positionMs)
         audioSaveJob?.cancel()
@@ -1212,6 +1396,55 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             container.settings.setAudioConfig(config)
         }
     }
+
+    // ── Shared Experience Switching & UI Preferences ──────────────────────────
+
+    fun switchExperience(
+        experience: AppExperience,
+        activity: Activity? = null,
+        restartImmediately: Boolean = activity != null,
+    ) {
+        viewModelScope.launch {
+            experienceSwitchController.switchExperience(experience)
+            if (restartImmediately && activity != null) {
+                experienceSwitchController.restartAppForExperience(activity)
+            }
+        }
+    }
+
+    fun updateExperienceUiPrefs(prefs: ExperienceUiPreferences) {
+        viewModelScope.launch {
+            container.settings.setExperienceUiPreferences(prefs)
+        }
+    }
+
+    fun updateExperienceUiPrefs(transform: (ExperienceUiPreferences) -> ExperienceUiPreferences) {
+        updateExperienceUiPrefs(transform(experienceUiPrefs.value))
+    }
+
+    // ── Shared Audio DSP Controls ─────────────────────────────────────────────
+
+    fun updateDspEqEnabled(enabled: Boolean) = audioDspController.setEqEnabled(enabled)
+    fun updateDspBandLevel(index: Int, gainDb: Float) = audioDspController.setBandLevel(index, gainDb)
+    fun updateDspBandLevels(levelsDb: List<Float>, presetName: String = "Custom") =
+        audioDspController.setBandLevels(levelsDb, presetName)
+    fun updateDspEqPreset(presetName: String) = audioDspController.applyEqPreset(presetName)
+    fun updateDspTonePad(tiltX: Float, contourY: Float) = audioDspController.setTonePad(tiltX, contourY)
+    fun updateDspBassBoost(strength: Int) = audioDspController.setBassBoost(strength)
+    fun updateDspReverbPreset(preset: Int) = audioDspController.setReverbPreset(preset)
+    fun updateDspLoudness(gainMb: Int, normalized: Boolean = audioDspState.value.loudnessNormalized) =
+        audioDspController.setLoudness(gainMb, normalized)
+    fun updateDspSpatialEnabled(enabled: Boolean) = audioDspController.setSpatialEnabled(enabled)
+    fun updateDspSkipSilence(enabled: Boolean) = audioDspController.setSkipSilenceEnabled(enabled)
+    fun updateDspCrossfadeSeconds(seconds: Int) = audioDspController.setCrossfadeSeconds(seconds)
+    fun updateDspAutomixEnabled(enabled: Boolean) = audioDspController.setAutomixEnabled(enabled)
+    fun updateDspSpeed(speed: Float) = audioDspController.setSpeed(speed)
+    fun updateDspPitch(pitch: Float) = audioDspController.setPitch(pitch)
+    fun updateDspBalance(balance: Float) = audioDspController.setBalanceLR(balance)
+    fun updateDspState(transform: (AudioDspState) -> AudioDspState) = audioDspController.updateState(transform)
+    fun resetAllDsp() = audioDspController.resetAllDsp()
+    fun refreshAudioRoute() = audioDspController.refreshOutputRoute()
+    fun attachAudioSession(sessionId: Int) = audioDspController.attachSession(sessionId)
 
     fun downloadStemModel() {
         if (stemJob?.isActive == true) return
@@ -1640,29 +1873,494 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startSleepTimer(minutes: Int) {
         sleepTimerJob?.cancel()
-        val totalMs = minutes * 60_000L
-        sleepTimerRemainingMs.value = totalMs
-        sleepTimerJob = viewModelScope.launch {
-            var remaining = totalMs
-            while (remaining > 0) {
-                delay(1_000)
-                remaining -= 1_000
-                sleepTimerRemainingMs.value = remaining
-            }
-            if (playbackState.value.isPlaying) playback.playPause()
-            sleepTimerRemainingMs.value = null
-        }
+        sleepTimerJob = null
+        audioDspController.startSleepTimer(minutes, afterCurrentTrack = false)
+        _sleepTimerRemainingMs.value = audioDspController.state.value.sleepTimerRemainingMs
+    }
+
+    fun startSleepTimerEndOfTrack() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        audioDspController.enableSleepAfterCurrentTrack()
+        _sleepTimerRemainingMs.value = null
     }
 
     fun cancelSleepTimer() {
         sleepTimerJob?.cancel()
         sleepTimerJob = null
-        sleepTimerRemainingMs.value = null
+        audioDspController.cancelSleepTimer()
+        _sleepTimerRemainingMs.value = null
+    }
+
+    // ── Smart Playlists, Portability, Shared URLs, Lyrics Editing & Comments ─
+
+    fun refreshStatsAndSmartPlaylists() {
+        viewModelScope.launch {
+            statsEngine.load()
+            _statsRevision.value += 1
+        }
+    }
+
+    fun generateAndPlaySmartPlaylist(kind: SmartPlaylistKind, shuffle: Boolean = false) {
+        val preset = smartPlaylistPresets.value.firstOrNull { it.kind == kind }
+            ?: statsEngine.generateSmartPlaylists(
+                allTracks = tracks.value,
+                favorites = favorites.value,
+            ).firstOrNull { it.kind == kind }
+            ?: return
+        generateAndPlaySmartPlaylist(preset, shuffle)
+    }
+
+    fun generateAndPlaySmartPlaylist(preset: SmartPlaylistPreset, shuffle: Boolean = false) {
+        val list = if (shuffle) preset.tracks.shuffled() else preset.tracks
+        if (list.isEmpty()) {
+            Toast.makeText(appContext, "${preset.title}: no matching tracks yet", Toast.LENGTH_SHORT).show()
+            return
+        }
+        playback.play(list.first(), list)
+    }
+
+    suspend fun exportPlaylist(
+        playlistId: Long,
+        format: PlaylistPortabilityFormat,
+    ): String {
+        val allPlaylists = playlists.value.ifEmpty { dao.observePlaylists().first() }
+        val target = allPlaylists.firstOrNull { it.id == playlistId }
+        val uris = dao.observePlaylistTracks(playlistId).first()
+        val trackByUri = tracks.value.associateBy { it.uri }
+        val entries = uris.map { uri ->
+            val t = trackByUri[uri]
+            PortableTrackEntry(
+                title = t?.title ?: uri.substringAfterLast('/'),
+                artist = t?.artist.orEmpty(),
+                album = t?.album.orEmpty(),
+                uri = uri,
+                durationMs = t?.durationMs ?: 0L,
+            )
+        }
+        val bundle = ExternalPlaylistBundle(
+            name = target?.name ?: "Lyrune Playlist",
+            description = target?.description.orEmpty(),
+            sourceFormat = format.name,
+            tracks = entries,
+            createdAtMs = System.currentTimeMillis(),
+        )
+        val settingsJson = if (format == PlaylistPortabilityFormat.JSON) {
+            container.settings.exportSettingsJson()
+        } else null
+        return statsEngine.exportPlaylist(bundle, format, settingsJson)
+    }
+
+    suspend fun exportPlaylistBundle(
+        bundle: ExternalPlaylistBundle,
+        format: PlaylistPortabilityFormat,
+    ): String {
+        val settingsJson = if (format == PlaylistPortabilityFormat.JSON) {
+            container.settings.exportSettingsJson()
+        } else null
+        return statsEngine.exportPlaylist(bundle, format, settingsJson)
+    }
+
+    suspend fun exportFullBackupJson(): String {
+        val allPlaylists = playlists.value.ifEmpty { dao.observePlaylists().first() }
+        val trackByUri = tracks.value.associateBy { it.uri }
+        val bundles = allPlaylists.map { pl ->
+            val uris = dao.observePlaylistTracks(pl.id).first()
+            ExternalPlaylistBundle(
+                name = pl.name,
+                description = pl.description,
+                sourceFormat = "JSON",
+                tracks = uris.map { uri ->
+                    val t = trackByUri[uri]
+                    PortableTrackEntry(
+                        title = t?.title ?: uri.substringAfterLast('/'),
+                        artist = t?.artist.orEmpty(),
+                        album = t?.album.orEmpty(),
+                        uri = uri,
+                        durationMs = t?.durationMs ?: 0L,
+                    )
+                },
+                createdAtMs = pl.createdAt,
+            )
+        }
+        return statsEngine.exportJsonBackup(bundles, container.settings.exportSettingsJson())
+    }
+
+    suspend fun importPlaylist(
+        rawInput: String,
+        playlistName: String? = null,
+        formatHint: PlaylistPortabilityFormat? = null,
+    ): Result<ExternalPlaylistBundle> = runCatching {
+        val parsed = statsEngine.importAuto(
+            rawInput = rawInput,
+            playlistName = playlistName ?: "Imported Playlist",
+            formatHint = formatHint,
+        )
+        val effectiveName = (playlistName?.takeIf(String::isNotBlank) ?: parsed.name).ifBlank { "Imported Playlist" }
+        val matchedTracks = statsEngine.matchImportedTracksToLibrary(parsed, tracks.value)
+        withContext(Dispatchers.IO) {
+            parsed.settingsJson?.takeIf(String::isNotBlank)?.let { settings ->
+                container.settings.restoreSettingsJson(settings)
+            }
+            val existing = dao.observePlaylists().first().firstOrNull {
+                it.name.equals(effectiveName, ignoreCase = true)
+            }
+            val playlistId = existing?.id ?: dao.createPlaylist(
+                PlaylistEntity(name = effectiveName, description = parsed.description),
+            )
+            var pos = dao.nextPlaylistPosition(playlistId)
+            val urisToInsert = if (matchedTracks.isNotEmpty()) {
+                matchedTracks.map { it.uri }
+            } else {
+                parsed.tracks.mapNotNull { it.uri.takeIf(String::isNotBlank) }
+            }
+            for (uri in urisToInsert) {
+                dao.insertPlaylistTrack(PlaylistTrackEntity(playlistId, uri, pos++))
+            }
+        }
+        parsed.copy(name = effectiveName)
+    }
+
+    fun resolveSharedUrl(url: String, autoPlay: Boolean = false) {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return
+        viewModelScope.launch {
+            _isResolvingSharedUrl.value = true
+            try {
+                val resolution = withContext(Dispatchers.IO) { resolveSharedUrlInternal(trimmed) }
+                _sharedUrlResolution.value = resolution
+                if (autoPlay && resolution.errorMessage == null) {
+                    val playlistId = resolution.playlistId
+                    val videoId = resolution.videoId
+                    if (resolution.isPlaylist && !playlistId.isNullOrBlank()) {
+                        playOnlinePlaylist(
+                            OnlinePlaylist(
+                                id = playlistId,
+                                title = resolution.title ?: "Shared Playlist",
+                                author = resolution.artist ?: "YouTube",
+                                trackCount = 0,
+                                artworkUrl = resolution.artworkUrl.orEmpty(),
+                                provider = resolution.provider,
+                            ),
+                        )
+                    } else if (!videoId.isNullOrBlank()) {
+                        val online = OnlineTrack(
+                            provider = "youtube",
+                            id = videoId,
+                            title = resolution.title ?: "Shared Track",
+                            artist = resolution.artist ?: "YouTube",
+                            album = resolution.album.orEmpty(),
+                            durationMs = resolution.durationMs,
+                            artworkUrl = resolution.artworkUrl.orEmpty(),
+                            sourceUrl = "https://www.youtube.com/watch?v=$videoId",
+                            downloadAllowed = true,
+                        )
+                        val canonical = UnifiedTrackMerger.merge(listOf(online)).firstOrNull()
+                        if (canonical != null) {
+                            playOnlineTrack(canonical)
+                        }
+                    } else if (!resolution.streamUrl.isNullOrBlank()) {
+                        val track = Track(
+                            id = -1L,
+                            uri = resolution.streamUrl,
+                            title = resolution.title ?: "Shared Stream",
+                            artist = resolution.artist.orEmpty(),
+                            album = resolution.album.orEmpty(),
+                            durationMs = resolution.durationMs,
+                            customArtworkUri = resolution.artworkUrl,
+                        )
+                        playback.play(track, listOf(track))
+                    }
+                }
+            } finally {
+                _isResolvingSharedUrl.value = false
+            }
+        }
+    }
+
+    private suspend fun resolveSharedUrlInternal(url: String): SharedUrlResolution {
+        val playlistId = Regex("""[?&]list=([a-zA-Z0-9_-]+)""").find(url)?.groupValues?.get(1)
+        val videoId = extractYouTubeIdFromUrl(url)
+
+        if (!playlistId.isNullOrBlank() && videoId.isNullOrBlank()) {
+            val playlistResult = container.youtubeProvider.fetchPlaylistTracks(playlistId)
+            if (playlistResult is ProviderResult.Success && playlistResult.data.isNotEmpty()) {
+                val first = playlistResult.data.first()
+                return SharedUrlResolution(
+                    rawUrl = url,
+                    provider = "youtube",
+                    playlistId = playlistId,
+                    title = "YouTube Playlist (${playlistResult.data.size} tracks)",
+                    artist = first.artist,
+                    artworkUrl = first.artworkUrl,
+                    isPlaylist = true,
+                )
+            }
+        }
+
+        val inspectResult = runCatching {
+            container.mediaResolver.inspect(
+                dev.auralis.studio.resolver.api.ResolverRequest(
+                    sourceUrl = url,
+                    sourceId = videoId,
+                    intent = dev.auralis.studio.resolver.api.ResolveIntent.INSPECT,
+                ),
+            )
+        }.getOrNull()
+
+        if (inspectResult is dev.auralis.studio.resolver.api.ResolverResult.Success) {
+            val media = inspectResult.media
+            val streamUrl = inspectResult.lease?.url
+                ?: media.rawFormats.firstOrNull { it.isAudioOnly && it.url.isNotBlank() }?.url
+                ?: media.rawFormats.firstOrNull { it.url.isNotBlank() }?.url
+            return SharedUrlResolution(
+                rawUrl = url,
+                provider = media.source.ifBlank { if (videoId != null) "youtube" else "web" },
+                videoId = videoId ?: media.sourceId,
+                playlistId = playlistId,
+                title = media.title,
+                artist = media.artist,
+                album = media.album,
+                artworkUrl = media.artworkUrl,
+                durationMs = media.durationMs ?: 0L,
+                streamUrl = streamUrl,
+                isPlaylist = !playlistId.isNullOrBlank() && videoId.isNullOrBlank(),
+            )
+        }
+
+        if (!videoId.isNullOrBlank()) {
+            val searchResult = container.youtubeProvider.search(videoId, page = 0)
+            if (searchResult is ProviderResult.Success) {
+                val hit = searchResult.data.firstOrNull { it.id == videoId } ?: searchResult.data.firstOrNull()
+                if (hit != null) {
+                    return SharedUrlResolution(
+                        rawUrl = url,
+                        provider = "youtube",
+                        videoId = hit.id,
+                        playlistId = playlistId,
+                        title = hit.title,
+                        artist = hit.artist,
+                        album = hit.album,
+                        artworkUrl = hit.artworkUrl,
+                        durationMs = hit.durationMs,
+                    )
+                }
+            }
+            return SharedUrlResolution(
+                rawUrl = url,
+                provider = "youtube",
+                videoId = videoId,
+                playlistId = playlistId,
+                title = "YouTube Video ($videoId)",
+                artist = "YouTube",
+            )
+        }
+
+        return SharedUrlResolution(
+            rawUrl = url,
+            errorMessage = "Unsupported or unreachable media link",
+        )
+    }
+
+    fun editLyricsLines(editedLines: List<LyricsLine>, synced: Boolean? = null) {
+        val track = currentLyricsTrack ?: return
+        val currentFound = (_lyricsState.value as? LyricsUiState.Found)?.lyrics
+        val isSynced = synced ?: currentFound?.synced ?: editedLines.any { it.timeMs >= 0L }
+        val updated = SyncedLyrics(
+            lines = editedLines,
+            synced = isSynced,
+            source = LyricsSource.LOCAL_LRC,
+            offsetMs = currentFound?.offsetMs ?: 0L,
+        )
+        _lyricsState.value = LyricsUiState.Found(updated)
+        val serialized = LrcParser.toLrcString(updated)
+        viewModelScope.launch {
+            runCatching { container.lyrics.importLrc(track, serialized) }
+        }
+    }
+
+    fun fetchVideoComments(videoIdOrUrl: String? = null) {
+        val candidate = videoIdOrUrl?.takeIf { it.isNotBlank() }
+            ?: currentPlayingTrack.value?.uri
+            ?: currentPlayingOnlineTrack.value?.uri
+        val videoId = candidate?.let(::extractYouTubeIdFromUrl)
+        if (videoId.isNullOrBlank()) {
+            _videoComments.value = emptyList()
+            return
+        }
+        if (!container.networkMonitor.currentOnline) {
+            _videoComments.value = emptyList()
+            return
+        }
+        viewModelScope.launch {
+            _isLoadingVideoComments.value = true
+            try {
+                _videoComments.value = withContext(Dispatchers.IO) {
+                    fetchYouTubeCommentsInnertube(videoId)
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w("MainViewModel", "Failed fetching video comments: ${e.message}")
+                _videoComments.value = emptyList()
+            } finally {
+                _isLoadingVideoComments.value = false
+            }
+        }
+    }
+
+    private suspend fun fetchYouTubeCommentsInnertube(videoId: String): List<VideoCommentItem> {
+        val nextBody = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", "WEB")
+                    put("clientVersion", "2.20241120.01.00")
+                    put("hl", "en")
+                    put("gl", "US")
+                }
+            }
+            put("videoId", videoId)
+        }.toString()
+
+        val nextResp = commentsHttpClient.post("https://www.youtube.com/youtubei/v1/next?prettyPrint=false") {
+            contentType(ContentType.Application.Json)
+            header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            setBody(nextBody)
+        }
+        if (nextResp.status.value !in 200..299) return emptyList()
+        val nextJson = commentsJson.parseToJsonElement(nextResp.bodyAsText())
+        val commentsToken = findCommentsContinuationToken(nextJson) ?: return emptyList()
+
+        val commentsReqBody = buildJsonObject {
+            putJsonObject("context") {
+                putJsonObject("client") {
+                    put("clientName", "WEB")
+                    put("clientVersion", "2.20241120.01.00")
+                    put("hl", "en")
+                    put("gl", "US")
+                }
+            }
+            put("continuation", commentsToken)
+        }.toString()
+
+        val commentsResp = commentsHttpClient.post("https://www.youtube.com/youtubei/v1/next?prettyPrint=false") {
+            contentType(ContentType.Application.Json)
+            header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36")
+            setBody(commentsReqBody)
+        }
+        if (commentsResp.status.value !in 200..299) return emptyList()
+        val commentsRoot = commentsJson.parseToJsonElement(commentsResp.bodyAsText())
+        return extractCommentItems(commentsRoot).take(40)
+    }
+
+    private fun findCommentsContinuationToken(element: JsonElement): String? {
+        when (element) {
+            is JsonObject -> {
+                val cir = element["continuationItemRenderer"]?.jsonObject
+                val token = cir?.get("continuationEndpoint")?.jsonObject
+                    ?.get("continuationCommand")?.jsonObject
+                    ?.get("token")?.jsonPrimitive?.contentOrNull
+                if (!token.isNullOrBlank()) {
+                    val sectionId = element.toString()
+                    if (sectionId.contains("comment", ignoreCase = true) || token.startsWith("Eg0")) {
+                        return token
+                    }
+                }
+                for ((_, child) in element) {
+                    val found = findCommentsContinuationToken(child)
+                    if (found != null) return found
+                }
+            }
+            is JsonArray -> {
+                for (child in element) {
+                    val found = findCommentsContinuationToken(child)
+                    if (found != null) return found
+                }
+            }
+            else -> Unit
+        }
+        return null
+    }
+
+    private fun extractCommentItems(root: JsonElement): List<VideoCommentItem> {
+        val items = mutableListOf<VideoCommentItem>()
+        val seen = mutableSetOf<String>()
+
+        fun walk(el: JsonElement) {
+            when (el) {
+                is JsonObject -> {
+                    val payload = el["commentEntityPayload"]?.jsonObject
+                    if (payload != null) {
+                        val props = payload["properties"]?.jsonObject
+                        val id = props?.get("commentId")?.jsonPrimitive?.contentOrNull
+                            ?: payload.hashCode().toString()
+                        val text = props?.get("content")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val published = props?.get("publishedTime")?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val authorObj = payload["author"]?.jsonObject
+                        val author = authorObj?.get("displayName")?.jsonPrimitive?.contentOrNull ?: "Listener"
+                        val avatar = authorObj?.get("avatarThumbnailUrl")?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val likes = payload["toolbar"]?.jsonObject?.get("likeCountLiked")?.jsonPrimitive?.contentOrNull
+                            ?: payload["toolbar"]?.jsonObject?.get("likeCountNotliked")?.jsonPrimitive?.contentOrNull
+                            ?: ""
+                        if (text.isNotBlank() && seen.add(id)) {
+                            items.add(
+                                VideoCommentItem(
+                                    id = id,
+                                    author = author,
+                                    text = text,
+                                    publishedText = published,
+                                    likeCountText = likes,
+                                    authorAvatarUrl = avatar,
+                                ),
+                            )
+                        }
+                    }
+                    val legacy = el["commentRenderer"]?.jsonObject
+                    if (legacy != null) {
+                        val id = legacy["commentId"]?.jsonPrimitive?.contentOrNull ?: legacy.hashCode().toString()
+                        val text = legacy["contentText"]?.jsonObject?.get("runs")?.jsonArray
+                            ?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }
+                            ?.joinToString("").orEmpty()
+                        val author = legacy["authorText"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull ?: "Listener"
+                        val published = legacy["publishedTimeText"]?.jsonObject?.get("runs")?.jsonArray
+                            ?.firstOrNull()?.jsonObject?.get("text")?.jsonPrimitive?.contentOrNull.orEmpty()
+                        val likes = legacy["voteCount"]?.jsonObject?.get("simpleText")?.jsonPrimitive?.contentOrNull.orEmpty()
+                        if (text.isNotBlank() && seen.add(id)) {
+                            items.add(
+                                VideoCommentItem(
+                                    id = id,
+                                    author = author,
+                                    text = text,
+                                    publishedText = published,
+                                    likeCountText = likes,
+                                ),
+                            )
+                        }
+                    }
+                    for ((_, v) in el) walk(v)
+                }
+                is JsonArray -> for (child in el) walk(child)
+                else -> Unit
+            }
+        }
+        walk(root)
+        return items
+    }
+
+    private fun extractYouTubeIdFromUrl(raw: String): String? {
+        val trimmed = raw.trim()
+        if (trimmed.isBlank()) return null
+        Regex("""[?&]v=([a-zA-Z0-9_-]{11})""").find(trimmed)?.groupValues?.get(1)?.let { return it }
+        Regex("""youtu\.be/([a-zA-Z0-9_-]{11})""").find(trimmed)?.groupValues?.get(1)?.let { return it }
+        Regex("""youtube\.com/shorts/([a-zA-Z0-9_-]{11})""").find(trimmed)?.groupValues?.get(1)?.let { return it }
+        if (trimmed.length == 11 && trimmed.matches(Regex("^[a-zA-Z0-9_-]{11}$"))) return trimmed
+        return null
     }
 
     override fun onCleared() {
         recommendationJob?.cancel()
         recommendationJob = null
+        audioDspController.release()
         visualizerAnalyzer.stop()
         playback.release()
         super.onCleared()
