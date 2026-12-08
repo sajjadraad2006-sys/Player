@@ -98,6 +98,10 @@ class AudioDspControllerTest {
         controller.setCrossfadeSeconds(8)
         controller.setAutomixEnabled(true)
         controller.setSpatialEnabled(true)
+        controller.setEightDEnabled(true)
+        controller.setEightDSpeed(0.45f)
+        controller.setEightDDepth(0.85f)
+        controller.setEightDRoomWarmth(0.60f)
 
         val state = controller.state.value
         assertEquals(1.35f, state.speed, 0.001f)
@@ -106,11 +110,18 @@ class AudioDspControllerTest {
         assertEquals(8, state.crossfadeSeconds)
         assertTrue(state.automixEnabled)
         assertTrue(state.spatialEnabled)
+        assertTrue(state.eightDEnabled)
+        assertEquals(0.45f, state.eightDSpeed, 0.001f)
+        assertEquals(0.85f, state.eightDDepth, 0.001f)
+        assertEquals(0.60f, state.eightDRoomWarmth, 0.001f)
 
         val bridged = controller.toAudioConfig()
         assertEquals(1.35f, bridged.speed, 0.001f)
         assertEquals(0.4f, bridged.balance, 0.001f)
         assertTrue(bridged.equalizerEnabled)
+        assertTrue(bridged.eightDEnabled)
+        assertEquals(0.45f, bridged.eightDRateHz, 0.001f)
+        assertEquals(0.85f, bridged.eightDStrength, 0.001f)
         assertTrue(emittedConfigs.isNotEmpty())
 
         val stages = controller.buildSignalPathStages(

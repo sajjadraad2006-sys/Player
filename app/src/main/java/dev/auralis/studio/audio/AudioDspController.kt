@@ -334,6 +334,27 @@ class AudioDspController(
         updateStateAndApply { it.copy(spatialEnabled = enabled) }
     }
 
+    fun setEightDEnabled(enabled: Boolean) {
+        updateStateAndApply {
+            it.copy(
+                eightDEnabled = enabled,
+                spatialEnabled = enabled || it.spatialEnabled,
+            )
+        }
+    }
+
+    fun setEightDSpeed(speedHz: Float) {
+        updateStateAndApply { it.copy(eightDSpeed = speedHz.coerceIn(0.05f, 0.8f)) }
+    }
+
+    fun setEightDDepth(depth: Float) {
+        updateStateAndApply { it.copy(eightDDepth = depth.coerceIn(0f, 1f)) }
+    }
+
+    fun setEightDRoomWarmth(warmth: Float) {
+        updateStateAndApply { it.copy(eightDRoomWarmth = warmth.coerceIn(0f, 1f)) }
+    }
+
     fun setSkipSilenceEnabled(enabled: Boolean) {
         updateStateAndApply { it.copy(skipSilenceEnabled = enabled) }
         attachedPlayer?.let { applySkipSilenceToPlayer(it, enabled) }
@@ -483,6 +504,9 @@ class AudioDspController(
                     bassBoostStrength = if (current.bassBoostStrength > 0) current.bassBoostStrength else bassFromDb,
                     reverbPreset = if (current.reverbPreset > 0) current.reverbPreset else reverbPresetFromMix,
                     spatialEnabled = config.eightDEnabled || config.soundstageExpansion > 0.05f,
+                    eightDEnabled = config.eightDEnabled,
+                    eightDSpeed = config.eightDRateHz.coerceIn(0.05f, 0.8f),
+                    eightDDepth = config.eightDStrength.coerceIn(0f, 1f),
                     speed = config.speed.coerceIn(0.25f, 3.0f),
                     pitch = pitchFactor,
                     balanceLR = config.balance.coerceIn(-1f, 1f),
@@ -517,6 +541,10 @@ class AudioDspController(
             bassDb = if (s.bassBoostStrength > 0) bassDb else base.bassDb,
             reverbMix = if (s.reverbPreset > 0) reverbMix else 0f,
             soundstageExpansion = if (s.spatialEnabled) maxOf(base.soundstageExpansion, 0.5f) else 0f,
+            eightDEnabled = s.eightDEnabled,
+            eightDRateHz = s.eightDSpeed.coerceIn(0.05f, 0.8f),
+            eightDStrength = s.eightDDepth.coerceIn(0f, 1f),
+            eightDBinauralDepth = if (s.eightDEnabled) maxOf(base.eightDBinauralDepth, s.eightDDepth) else base.eightDBinauralDepth,
             speed = s.speed,
             pitchSemitones = pitchSemi,
             mode = mode,
@@ -535,6 +563,7 @@ class AudioDspController(
             abs(s.speed - 1f) > 0.01f ||
             abs(s.pitch - 1f) > 0.01f ||
             abs(s.balanceLR) > 0.01f ||
+            s.eightDEnabled ||
             activeConfig.eightDEnabled
 
         val sourceDetail = if (track == null) {
@@ -549,7 +578,11 @@ class AudioDspController(
             if (s.eqEnabled) add("${s.bandLevelsDb.size}-Band EQ (${s.eqPresetName})")
             if (s.bassBoostStrength > 0) add("Bass +${s.bassBoostStrength / 10}%")
             if (s.reverbPreset > 0) add("Reverb #${s.reverbPreset}")
-            if (s.spatialEnabled || activeConfig.eightDEnabled) add("Spatial/8D")
+            if (s.eightDEnabled || activeConfig.eightDEnabled) {
+                add("8D Binaural (${"%.2f".format(s.eightDSpeed)} Hz)")
+            } else if (s.spatialEnabled) {
+                add("Spatial")
+            }
             if (abs(s.speed - 1f) > 0.01f || abs(s.pitch - 1f) > 0.01f) {
                 add("${"%.2f".format(s.speed)}x / ${"%.2f".format(s.pitch)}p")
             }

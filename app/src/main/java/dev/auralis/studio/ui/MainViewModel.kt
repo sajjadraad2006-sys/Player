@@ -11,11 +11,15 @@ import android.widget.Toast
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import dev.auralis.studio.audio.AudioDspController
+import dev.auralis.studio.audio.DualDeckPlayerController
+import dev.auralis.studio.audio.DualDeckRuntimeState
 import dev.auralis.studio.core.model.AppExperience
 import dev.auralis.studio.core.model.AudioDspState
 import dev.auralis.studio.core.model.AudioSignalPathStage
 import dev.auralis.studio.core.model.DspEqPreset
 import dev.auralis.studio.core.model.ExperienceUiPreferences
+import dev.auralis.studio.core.model.LastWaveLyricsStyle
+import dev.auralis.studio.core.model.PlayerSurfaceMode
 import dev.auralis.studio.core.model.ExternalPlaylistBundle
 import dev.auralis.studio.core.model.ListeningStatsSummary
 import dev.auralis.studio.core.model.LyricsLine
@@ -229,6 +233,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val audioDspState: StateFlow<AudioDspState> = audioDspController.state
     val eqPresets: List<DspEqPreset> get() = audioDspController.eqPresets
 
+    val dualDeckController = DualDeckPlayerController(
+        context = appContext,
+        scope = viewModelScope,
+        dataSourceFactory = dev.auralis.studio.playback.LyruneDataSourceFactory(appContext),
+        trackResolver = ::resolveOnlineTrackStream,
+    )
+    val dualDeckState: StateFlow<DualDeckRuntimeState> = dualDeckController.dualDeckState
+
     val statsEngine = StatsAndDiscoveryEngine(appContext)
     val moodGenreCards: List<MoodGenreCard> get() = statsEngine.moodGenreCards
 
@@ -412,7 +424,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isSearchingRecommendations = MutableStateFlow(false)
     val isSearchingRecommendations: StateFlow<Boolean> = _isSearchingRecommendations.asStateFlow()
+    val isLoadingRecommendations: StateFlow<Boolean> = _isSearchingRecommendations.asStateFlow()
     private var recommendationJob: Job? = null
+    private var onlineRecommendationJob: Job? = null
+    private var playOnlineJob: Job? = null
 
     val currentPlayingTrack: StateFlow<Track?> = combine(
         playbackState.map { it.currentMediaItem }.distinctUntilChanged(),
@@ -496,13 +511,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _isSearchingRecommendations.value = true
                 try {
                     val online = recommendationEngine.getOnlineRecommendations(track, limit = 30)
-                    _onlineRecommendations.value = online
+                    if (online.isNotEmpty()) {
+                        _onlineRecommendations.value = online
+                    } else if (_onlineRecommendations.value.isEmpty()) {
+                        loadSeedOnlineRecommendations()
+                    }
                 } finally {
                     _isSearchingRecommendations.value = false
                 }
-            } else {
-                _onlineRecommendations.value = emptyList()
+            } else if (_onlineRecommendations.value.isEmpty() && container.networkMonitor.currentOnline) {
+                refreshOnlineRecommendations()
             }
+        }
+    }
+
+    fun refreshOnlineRecommendations() {
+        if (!container.networkMonitor.currentOnline) return
+        onlineRecommendationJob?.cancel()
+        onlineRecommendationJob = viewModelScope.launch {
+            _isSearchingRecommendations.value = true
+            try {
+                val anchorTrack = currentLyricsTrack
+                    ?: currentPlayingTrack.value
+                    ?: historyUris.value.firstOrNull()?.let { uri -> tracks.value.firstOrNull { it.uri == uri } }
+                    ?: favorites.value.firstOrNull()?.let { uri -> tracks.value.firstOrNull { it.uri == uri } }
+                    ?: tracks.value.firstOrNull()
+
+                val recs = if (anchorTrack != null) {
+                    recommendationEngine.getOnlineRecommendations(anchorTrack, limit = 30)
+                } else {
+                    emptyList()
+                }
+                if (recs.isNotEmpty()) {
+                    _onlineRecommendations.value = recs
+                } else {
+                    loadSeedOnlineRecommendations()
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: Exception) {
+                Log.w("MainViewModel", "Failed refreshing online recommendations: ${e.message}")
+            } finally {
+                _isSearchingRecommendations.value = false
+            }
+        }
+    }
+
+    private suspend fun loadSeedOnlineRecommendations() {
+        val recentQuery = recentSearches.value.firstOrNull()?.takeIf { it.isNotBlank() }
+        val likedArtist = favorites.value.firstOrNull()
+            ?.let { uri -> tracks.value.firstOrNull { it.uri == uri }?.artist }
+            ?.takeIf { it.isNotBlank() && !it.contains("unknown", ignoreCase = true) }
+        val seedQueries = listOfNotNull(
+            recentQuery,
+            likedArtist?.let { "$it top tracks" },
+            "trending music hits",
+            "top pop hits 2025",
+            "chill lofi beats",
+        ).distinct()
+
+        val collected = mutableListOf<dev.auralis.studio.online.OnlineTrack>()
+        for (seed in seedQueries) {
+            if (collected.size >= 24) break
+            val res = withContext(Dispatchers.IO) {
+                container.youtubeProvider.search(seed, page = 0)
+            }
+            if (res is ProviderResult.Success && res.data.isNotEmpty()) {
+                collected.addAll(res.data)
+            }
+        }
+        val merged = UnifiedTrackMerger.merge(collected).take(30)
+        if (merged.isNotEmpty()) {
+            _onlineRecommendations.value = merged
         }
     }
 
@@ -575,7 +655,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             playbackState.collect { state ->
                 if (state.connected && playback.controllerInstance != null) {
                     audioDspController.attachPlayer(playback.controllerInstance)
+                    dualDeckController.attachDeckAPlayer(playback.controllerInstance)
                 }
+                val activeTrack = currentPlayingTrack.value
+                val meta = state.currentMediaItem?.mediaMetadata
+                dualDeckController.syncDeckASnapshot(
+                    title = activeTrack?.title?.ifBlank { meta?.title?.toString().orEmpty() }
+                        ?: meta?.title?.toString().orEmpty(),
+                    artist = activeTrack?.artist?.ifBlank { meta?.artist?.toString().orEmpty() }
+                        ?: meta?.artist?.toString().orEmpty(),
+                    artworkUri = activeTrack?.artworkUri ?: meta?.artworkUri?.toString(),
+                    positionMs = state.positionMs,
+                    durationMs = state.durationMs.takeIf { it > 0L } ?: activeTrack?.durationMs ?: 0L,
+                    isPlaying = state.isPlaying,
+                )
                 lyricsClock.update(state.positionMs, state.isPlaying, audioConfig.value.speed)
 
                 val currentUri = state.currentMediaItem?.mediaId
@@ -640,6 +733,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
         }
         refreshLibrary()
+        refreshOnlineRecommendations()
+        viewModelScope.launch {
+            container.networkMonitor.isOnline.collect { online ->
+                if (online && _onlineRecommendations.value.isEmpty()) {
+                    refreshOnlineRecommendations()
+                }
+            }
+        }
         viewModelScope.launch { refreshStemModelState() }
         viewModelScope.launch {
             downloadsDao.observeByStatus(DownloadStatus.COMPLETED.name)
@@ -804,7 +905,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playOnlineTrack(unifiedTrack: CanonicalRecording) {
         clearActivePlaylistSession()
-        viewModelScope.launch {
+        playOnlineJob?.cancel()
+        playOnlineJob = viewModelScope.launch {
             // Check completed download in local database first
             val derivedId = DownloadIngestionRequest.deriveRecordingIdentity(unifiedTrack.artist, unifiedTrack.title)
             val downloadedUri: String? = withContext(Dispatchers.IO) {
@@ -830,6 +932,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         durationMs = unifiedTrack.durationMs,
                         customArtworkUri = unifiedTrack.artworkUrl.takeIf { it.isNotBlank() },
                     )
+                    currentPlayingOnlineTrack.value = null
                     playback.play(localTrack, listOf(localTrack))
                     return@launch
                 }
@@ -858,6 +961,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     triggerPreFetchNextTrack()
                 }
+            } else {
+                Log.w("MainViewModel", "Failed to resolve stream for ${unifiedTrack.title}")
+                Toast.makeText(app, "Unable to play this track right now", Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -1422,6 +1528,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateExperienceUiPrefs(transform(experienceUiPrefs.value))
     }
 
+    fun updateUnifiedPlayerSurface(mode: PlayerSurfaceMode) =
+        updateExperienceUiPrefs { it.withUnifiedSurface(mode) }
+
+    fun updateUnifiedSeekbarStyle(styleName: String) =
+        updateExperienceUiPrefs { it.withUnifiedSeekbar(styleName) }
+
+    fun updateUnifiedLyricsStyle(style: LastWaveLyricsStyle) =
+        updateExperienceUiPrefs { it.withUnifiedLyrics(style) }
+
+    fun updateUnifiedBackdropStyle(styleName: String) =
+        updateExperienceUiPrefs { it.withUnifiedBackdrop(styleName) }
+
     // ── Shared Audio DSP Controls ─────────────────────────────────────────────
 
     fun updateDspEqEnabled(enabled: Boolean) = audioDspController.setEqEnabled(enabled)
@@ -1435,6 +1553,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateDspLoudness(gainMb: Int, normalized: Boolean = audioDspState.value.loudnessNormalized) =
         audioDspController.setLoudness(gainMb, normalized)
     fun updateDspSpatialEnabled(enabled: Boolean) = audioDspController.setSpatialEnabled(enabled)
+    fun updateDspEightDEnabled(enabled: Boolean) = audioDspController.setEightDEnabled(enabled)
+    fun updateDspEightDSpeed(speedHz: Float) = audioDspController.setEightDSpeed(speedHz)
+    fun updateDspEightDDepth(depth: Float) = audioDspController.setEightDDepth(depth)
+    fun updateDspEightDRoomWarmth(warmth: Float) = audioDspController.setEightDRoomWarmth(warmth)
     fun updateDspSkipSilence(enabled: Boolean) = audioDspController.setSkipSilenceEnabled(enabled)
     fun updateDspCrossfadeSeconds(seconds: Int) = audioDspController.setCrossfadeSeconds(seconds)
     fun updateDspAutomixEnabled(enabled: Boolean) = audioDspController.setAutomixEnabled(enabled)
@@ -1445,6 +1567,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun resetAllDsp() = audioDspController.resetAllDsp()
     fun refreshAudioRoute() = audioDspController.refreshOutputRoute()
     fun attachAudioSession(sessionId: Int) = audioDspController.attachSession(sessionId)
+
+    // ── Real Dual-Deck Simultaneous Playback ──────────────────────────────────
+
+    fun loadDualDeckBTrack(track: Track) = dualDeckController.loadTrackB(track)
+    fun loadDualDeckBTrack(unifiedTrack: CanonicalRecording) = dualDeckController.loadTrackB(unifiedTrack)
+    fun toggleDualDeckBPlay() = dualDeckController.playPauseDeckB()
+    fun seekDualDeckB(fraction: Float) = dualDeckController.seekDeckBFraction(fraction)
+    fun setDualDeckCrossfader(value: Float) = dualDeckController.setCrossfader(value)
+    fun setDualDeckVolumes(a: Float, b: Float) = dualDeckController.setVolumes(a, b)
+    fun stopDualDeckB() = dualDeckController.stopDeckB()
 
     fun downloadStemModel() {
         if (stemJob?.isActive == true) return
@@ -1675,6 +1807,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             container.settings.setTheme(settings)
         }
     }
+
+    fun updateThemeSettings(settings: ThemeSettings) = updateTheme(settings)
+
+    fun updateThemeSettings(transform: (ThemeSettings) -> ThemeSettings) =
+        updateTheme(transform(themeSettings.value))
 
     fun updateHomeLayout(settings: HomeLayoutSettings) {
         homeLayoutSettings.value = settings
@@ -2360,6 +2497,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         recommendationJob?.cancel()
         recommendationJob = null
+        onlineRecommendationJob?.cancel()
+        onlineRecommendationJob = null
+        playOnlineJob?.cancel()
+        playOnlineJob = null
+        dualDeckController.release()
         audioDspController.release()
         visualizerAnalyzer.stop()
         playback.release()

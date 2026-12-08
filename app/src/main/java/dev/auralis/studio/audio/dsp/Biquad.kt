@@ -15,9 +15,10 @@ internal class Biquad {
     private var z2 = 0.0
 
     fun setPeaking(sampleRate: Int, frequency: Float, gainDb: Float, q: Float = 1f) {
-        val safeFrequency = frequency.coerceIn(20f, sampleRate * 0.45f).toDouble()
+        val safeSr = sampleRate.coerceAtLeast(8_000)
+        val safeFrequency = frequency.coerceIn(20f, safeSr * 0.45f).toDouble()
         val a = 10.0.pow(gainDb / 40.0)
-        val omega = 2.0 * PI * safeFrequency / sampleRate
+        val omega = 2.0 * PI * safeFrequency / safeSr
         val alpha = sin(omega) / (2.0 * q.coerceAtLeast(0.1f))
         val cosOmega = cos(omega)
         val rawB0 = 1.0 + alpha * a
@@ -34,8 +35,9 @@ internal class Biquad {
     }
 
     fun setLowPass(sampleRate: Int, cutoffFreq: Float, q: Float = 0.7071f) {
-        val safeFrequency = cutoffFreq.coerceIn(20f, sampleRate * 0.45f).toDouble()
-        val omega = 2.0 * PI * safeFrequency / sampleRate
+        val safeSr = sampleRate.coerceAtLeast(8_000)
+        val safeFrequency = cutoffFreq.coerceIn(20f, safeSr * 0.45f).toDouble()
+        val omega = 2.0 * PI * safeFrequency / safeSr
         val cosOmega = cos(omega)
         val alpha = sin(omega) / (2.0 * q.coerceAtLeast(0.1f))
         val rawB0 = (1.0 - cosOmega) / 2.0
@@ -52,8 +54,9 @@ internal class Biquad {
     }
 
     fun setHighPass(sampleRate: Int, cutoffFreq: Float, q: Float = 0.7071f) {
-        val safeFrequency = cutoffFreq.coerceIn(20f, sampleRate * 0.45f).toDouble()
-        val omega = 2.0 * PI * safeFrequency / sampleRate
+        val safeSr = sampleRate.coerceAtLeast(8_000)
+        val safeFrequency = cutoffFreq.coerceIn(20f, safeSr * 0.45f).toDouble()
+        val omega = 2.0 * PI * safeFrequency / safeSr
         val cosOmega = cos(omega)
         val alpha = sin(omega) / (2.0 * q.coerceAtLeast(0.1f))
         val rawB0 = (1.0 + cosOmega) / 2.0
@@ -70,8 +73,9 @@ internal class Biquad {
     }
 
     fun setBandPass(sampleRate: Int, centerFreq: Float, q: Float = 1.0f) {
-        val safeFrequency = centerFreq.coerceIn(20f, sampleRate * 0.45f).toDouble()
-        val omega = 2.0 * PI * safeFrequency / sampleRate
+        val safeSr = sampleRate.coerceAtLeast(8_000)
+        val safeFrequency = centerFreq.coerceIn(20f, safeSr * 0.45f).toDouble()
+        val omega = 2.0 * PI * safeFrequency / safeSr
         val cosOmega = cos(omega)
         val alpha = sin(omega) / (2.0 * q.coerceAtLeast(0.1f))
         val rawB0 = alpha
@@ -88,9 +92,16 @@ internal class Biquad {
     }
 
     fun process(input: Float): Float {
+        if (!input.isFinite()) return 0f
         val output = b0 * input + z1
+        if (!output.isFinite()) {
+            reset()
+            return 0f
+        }
         z1 = b1 * input - a1 * output + z2
         z2 = b2 * input - a2 * output
+        if (kotlin.math.abs(z1) < 1e-18) z1 = 0.0
+        if (kotlin.math.abs(z2) < 1e-18) z2 = 0.0
         return output.toFloat()
     }
 

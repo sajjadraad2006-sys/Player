@@ -30,22 +30,26 @@ class StudioAudioProcessor(
     private val pcmTap: PcmAudioTap = PcmAudioTap(),
 ) : BaseAudioProcessor() {
     private val requestedConfig = AtomicReference(AudioConfig())
+    private val requestedRoomWarmth = AtomicReference(0.35f)
     private var activeConfig = AudioConfig()
     private var sampleRate = 44_100
     private var channelCount = 2
     private var phase = 0.0
     private var smoothedPan = 0f
-    private var smoothedBassPan = 0f
-    private var smoothedSidePan = 0f
-    private var headShadowL = 0f
-    private var headShadowR = 0f
-    private val crossoverLowL = Biquad()
-    private val crossoverLowR = Biquad()
-    private val crossoverHighL = Biquad()
-    private val crossoverHighR = Biquad()
-    private val itdBufferL = FloatArray(64)
-    private val itdBufferR = FloatArray(64)
+    private val bassAnchorL = Biquad()
+    private val bassAnchorR = Biquad()
+    private val bassAnchorHpL = Biquad()
+    private val bassAnchorHpR = Biquad()
+    private val headShadowFilterL = Biquad()
+    private val headShadowFilterR = Biquad()
+    private var erDampL = 0f
+    private var erDampR = 0f
+    private var itdBufferL = FloatArray(256)
+    private var itdBufferR = FloatArray(256)
     private var itdIndex = 0
+    private var erBufferL = FloatArray(1024)
+    private var erBufferR = FloatArray(1024)
+    private var erIndex = 0
     private val haasBufferL = FloatArray(64)
     private val haasBufferR = FloatArray(64)
     private var haasIndex = 0
@@ -63,17 +67,23 @@ class StudioAudioProcessor(
         requestedConfig.set(config)
     }
 
+    fun updateEightDRoomWarmth(warmth: Float) {
+        requestedRoomWarmth.set(warmth.coerceIn(0f, 1f))
+    }
+
     override fun onConfigure(inputAudioFormat: AudioFormat): AudioFormat {
         if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT) {
             throw UnhandledAudioFormatException(inputAudioFormat)
         }
-        sampleRate = inputAudioFormat.sampleRate
+        sampleRate = inputAudioFormat.sampleRate.coerceAtLeast(8_000)
         channelCount = inputAudioFormat.channelCount
         pcmTap.configure(sampleRate)
-        crossoverLowL.setLowPass(sampleRate, 220f, 0.7071f)
-        crossoverLowR.setLowPass(sampleRate, 220f, 0.7071f)
-        crossoverHighL.setHighPass(sampleRate, 3400f, 0.7071f)
-        crossoverHighR.setHighPass(sampleRate, 3400f, 0.7071f)
+        bassAnchorL.setLowPass(sampleRate, 110f, 0.7071f)
+        bassAnchorR.setLowPass(sampleRate, 110f, 0.7071f)
+        bassAnchorHpL.setHighPass(sampleRate, 110f, 0.7071f)
+        bassAnchorHpR.setHighPass(sampleRate, 110f, 0.7071f)
+        headShadowFilterL.setLowPass(sampleRate, 2600f, 0.7071f)
+        headShadowFilterR.setLowPass(sampleRate, 2600f, 0.7071f)
         exciterFilterL.setHighPass(sampleRate, 4800f, 0.7071f)
         exciterFilterR.setHighPass(sampleRate, 4800f, 0.7071f)
         rebuildDelays()
@@ -164,128 +174,82 @@ class StudioAudioProcessor(
             left *= balanceLeft
             right *= balanceRight
 
-            // 8D Audio
+            // 8D Binaural Spatial Audio
             if (config.eightDEnabled && channelCount > 1 && config.eightDStrength > 0.0001f) {
                 phase = OrbitMath.advance(phase, config.eightDRateHz, sampleRate)
-                val strength = config.eightDStrength.coerceIn(0f, 1f)
-                val targetPan = OrbitMath.pan(phase, config.orbitDirection) * strength
-                smoothedPan += (targetPan - smoothedPan) * 0.002f
+                val depth = config.eightDStrength.coerceIn(0f, 1f)
+                val binauralDepth = config.eightDBinauralDepth.coerceIn(0f, 1f) * depth
+                val targetPan = OrbitMath.pan(phase, config.orbitDirection) * depth
+                val panAlpha = (1.0 - kotlin.math.exp(-2.0 * PI * 18.0 / sampleRate.coerceAtLeast(8_000))).toFloat()
+                smoothedPan += (targetPan - smoothedPan) * panAlpha
 
-                val isSpherical = config.eightDMode == dev.auralis.studio.core.model.EightDMode.SPHERICAL_3D
-                val isBassSep = config.eightDMode == dev.auralis.studio.core.model.EightDMode.BASS_SEPARATION
-                val isVocalSep = config.eightDMode == dev.auralis.studio.core.model.EightDMode.VOCAL_SEPARATION
+                // 1. Low-frequency mono-anchor (<110Hz) via complementary 2nd-order Butterworth crossover
+                // (LP - HP sums to exact all-pass unity magnitude across all frequencies)
+                val bassL = bassAnchorL.process(left)
+                val bassR = bassAnchorR.process(right)
+                val monoBass = (bassL + bassR) * 0.5f
+                val highL = -bassAnchorHpL.process(left)
+                val highR = -bassAnchorHpR.process(right)
 
-                // Dynamic trajectories per mode
-                val targetBassPan = when {
-                    isBassSep || isSpherical ->
-                        OrbitMath.bassPan(phase, config.orbitDirection, config.eightDBassSeparation) * strength
-                    config.eightDMode == dev.auralis.studio.core.model.EightDMode.DYNAMIC_ORBIT ->
-                        OrbitMath.bassPan(phase, config.orbitDirection, 0.22f) * strength
-                    else -> targetPan
-                }
-                smoothedBassPan += (targetBassPan - smoothedBassPan) * 0.002f
+                // 2. Smooth sin/cos constant-power panning on spatial band (>110Hz)
+                val pan = smoothedPan.coerceIn(-1f, 1f)
+                val theta = (pan + 1f) * (PI.toFloat() * 0.25f)
+                val panGainL = cos(theta) * 1.4142135f
+                val panGainR = sin(theta) * 1.4142135f
+                var spatialL = highL * panGainL
+                var spatialR = highR * panGainR
 
-                val targetSidePan = when {
-                    isVocalSep ->
-                        OrbitMath.sidePan(phase, config.orbitDirection, config.eightDVocalSeparation) * strength
-                    isBassSep || isSpherical ->
-                        OrbitMath.sidePan(phase, config.orbitDirection, 0.38f) * strength
-                    else -> targetPan
-                }
-                smoothedSidePan += (targetSidePan - smoothedSidePan) * 0.002f
-
-                // Crossover frequency decomposition
-                val lowL = crossoverLowL.process(left)
-                val lowR = crossoverLowR.process(right)
-                val highL = crossoverHighL.process(left)
-                val highR = crossoverHighR.process(right)
-                val midBandL = left - lowL - highL
-                val midBandR = right - lowR - highR
-
-                // Mid/Side vocal extraction for dual-voice separation
-                val midCenter = (midBandL + midBandR) * 0.5f
-                val midSide = (midBandL - midBandR) * 0.5f
-
-                // 1. Center / Primary Lead Vocal Panning
-                val leftMidPan = sqrt(((1f - smoothedPan) * 0.5f).coerceIn(0f, 1f)) * 1.4142f
-                val rightMidPan = sqrt(((1f + smoothedPan) * 0.5f).coerceIn(0f, 1f)) * 1.4142f
-                val vMidL = midCenter * leftMidPan
-                val vMidR = midCenter * rightMidPan
-
-                // 2. Side Harmonies / Backing / Second Voice Panning (Rotates opposingly)
-                val leftSidePan = sqrt(((1f - smoothedSidePan) * 0.5f).coerceIn(0f, 1f)) * 1.4142f
-                val rightSidePan = sqrt(((1f + smoothedSidePan) * 0.5f).coerceIn(0f, 1f)) * 1.4142f
-                val sepMult = if (isVocalSep || isSpherical) 1f + 0.28f * config.eightDVocalSeparation else 1f
-                val vSideL = midSide * leftSidePan * sepMult
-                val vSideR = -midSide * rightSidePan * sepMult
-
-                // 3. Bass Panning with Asymmetric Right-Ear Weighting (Thrilling visceral sub-bass punch)
-                val leftBassPan = sqrt(((1f - smoothedBassPan) * 0.5f).coerceIn(0f, 1f)) * 1.4142f
-                val rightBassWeight = if (isBassSep || isSpherical) 1f + 0.22f * config.eightDBassSeparation else 1f
-                val rightBassPan = sqrt(((1f + smoothedBassPan) * 0.5f).coerceIn(0f, 1f)) * 1.4142f * rightBassWeight
-                val bL = lowL * leftBassPan
-                val bR = lowR * rightBassPan
-
-                // 4. Treble Panning with Outer-Ear Rear Shadowing for 3D Spherical Orbit
-                var leftHighPan = sqrt(((1f - smoothedPan) * 0.5f).coerceIn(0f, 1f)) * 1.4142f
-                var rightHighPan = sqrt(((1f + smoothedPan) * 0.5f).coerceIn(0f, 1f)) * 1.4142f
-
-                if (isSpherical) {
-                    val frontBack = OrbitMath.frontBack(phase) * strength
+                // Optional rear pinna damping in SPHERICAL_3D mode
+                if (config.eightDMode == dev.auralis.studio.core.model.EightDMode.SPHERICAL_3D) {
+                    val frontBack = OrbitMath.frontBack(phase) * depth
                     if (frontBack < -0.05f) {
-                        // Pinna damping when audio passes behind listener's head
-                        val pinnaDamp = (1f + frontBack * 0.32f).coerceIn(0.68f, 1f)
-                        leftHighPan *= pinnaDamp
-                        rightHighPan *= pinnaDamp
+                        val pinnaDamp = (1f + frontBack * 0.24f).coerceIn(0.76f, 1f)
+                        spatialL *= pinnaDamp
+                        spatialR *= pinnaDamp
                     }
                 }
 
-                val hL = highL * leftHighPan
-                val hR = highR * rightHighPan
+                // 3. Interaural Time Difference (Haas micro-delay ~0.35-0.65ms scaled by azimuth)
+                itdBufferL[itdIndex] = spatialL
+                itdBufferR[itdIndex] = spatialR
+                val maxItdMs = 0.00035f + 0.00030f * binauralDepth
+                val maxItdSamples = maxItdMs * sampleRate
+                val delaySamplesL = pan.coerceAtLeast(0f) * maxItdSamples
+                val delaySamplesR = (-pan).coerceAtLeast(0f) * maxItdSamples
+                val delayedL = readInterpolated(itdBufferL, itdIndex, delaySamplesL)
+                val delayedR = readInterpolated(itdBufferR, itdIndex, delaySamplesR)
+                itdIndex = (itdIndex + 1) % itdBufferL.size
 
-                // Sum all spatial bands
-                left = bL + vMidL + vSideL + hL
-                right = bR + vMidR + vSideR + hR
+                // 4. Far-ear head-shadow high-frequency roll-off (continuous filter state)
+                val shadowedL = headShadowFilterL.process(delayedL)
+                val shadowedR = headShadowFilterR.process(delayedR)
+                val shadowAmtL = (pan.coerceAtLeast(0f) * 0.45f * binauralDepth).coerceIn(0f, 0.65f)
+                val shadowAmtR = ((-pan).coerceAtLeast(0f) * 0.45f * binauralDepth).coerceIn(0f, 0.65f)
+                spatialL = delayedL * (1f - shadowAmtL) + shadowedL * shadowAmtL
+                spatialR = delayedR * (1f - shadowAmtR) + shadowedR * shadowAmtR
 
-                // Dynamic 3D Crossfeed
-                val crossfeed = if (config.orbitDirection == OrbitDirection.PING_PONG) {
-                    0f
-                } else {
-                    (0.016f + 0.016f * ((cos(phase) + 1.0) * 0.5).toFloat()) * strength
+                // 5. Gentle early-reflection room warmth
+                val roomWarmth = requestedRoomWarmth.get().coerceIn(0f, 1f) * depth
+                erBufferL[erIndex] = spatialL
+                erBufferR[erIndex] = spatialR
+                if (roomWarmth > 0.001f && erBufferL.size > 1) {
+                    val tapOffsetL = (sampleRate * 0.011f).toInt().coerceIn(1, erBufferL.size - 1)
+                    val tapOffsetR = (sampleRate * 0.017f).toInt().coerceIn(1, erBufferR.size - 1)
+                    val rawErL = erBufferR[(erIndex - tapOffsetL + erBufferR.size) % erBufferR.size]
+                    val rawErR = erBufferL[(erIndex - tapOffsetR + erBufferL.size) % erBufferL.size]
+                    erDampL += (rawErL - erDampL) * 0.35f
+                    erDampR += (rawErR - erDampR) * 0.35f
+                    spatialL += erDampL * 0.14f * roomWarmth
+                    spatialR += erDampR * 0.14f * roomWarmth
                 }
-                val originalLeft = left
-                left = (left) + (right * crossfeed)
-                right = (right) + (originalLeft * crossfeed)
+                erIndex = (erIndex + 1) % erBufferL.size
 
-                // 5. Binaural HRTF Simulation (Head Shadowing + ITD micro-delays)
-                val binauralDepth = config.eightDBinauralDepth.coerceIn(0f, 1f) * strength
-                itdBufferL[itdIndex] = left
-                itdBufferR[itdIndex] = right
-
-                if (binauralDepth > 0.05f) {
-                    val maxDelaySamples = 24
-                    if (smoothedPan > 0.05f) {
-                        val delay = (smoothedPan * maxDelaySamples * binauralDepth).toInt().coerceIn(0, 31)
-                        val delayedIdx = (itdIndex - delay + 64) % 64
-                        val delayedL = itdBufferL[delayedIdx]
-                        val shadowAlpha = (1.0f - (smoothedPan * 0.48f * binauralDepth)).coerceIn(0.25f, 1.0f)
-                        headShadowL += (delayedL - headShadowL) * shadowAlpha
-                        left = headShadowL
-                    } else if (smoothedPan < -0.05f) {
-                        val delay = (-smoothedPan * maxDelaySamples * binauralDepth).toInt().coerceIn(0, 31)
-                        val delayedIdx = (itdIndex - delay + 64) % 64
-                        val delayedR = itdBufferR[delayedIdx]
-                        val shadowAlpha = (1.0f - (-smoothedPan * 0.48f * binauralDepth)).coerceIn(0.25f, 1.0f)
-                        headShadowR += (delayedR - headShadowR) * shadowAlpha
-                        right = headShadowR
-                    }
-                }
-                itdIndex = (itdIndex + 1) % 64
+                // Recombine spatialized band with centered mono bass anchor
+                left = spatialL + monoBass
+                right = spatialR + monoBass
             } else {
                 // Strength 0 is an actual bypass, including removal of residual pan.
                 smoothedPan = 0f
-                smoothedBassPan = 0f
-                smoothedSidePan = 0f
             }
 
             // Reverb
@@ -300,8 +264,8 @@ class StudioAudioProcessor(
                 delayIndex = (delayIndex + 1) % leftDelay.size
             }
 
-            // Limiter
-            if (config.limiterEnabled) {
+            // Limiter (always protect 8D output against clipping even if limiterEnabled is false)
+            if (config.limiterEnabled || config.eightDEnabled) {
                 left = softLimit(left)
                 right = softLimit(right)
             }
@@ -329,18 +293,21 @@ class StudioAudioProcessor(
     override fun onFlush() {
         phase = 0.0
         smoothedPan = 0f
-        smoothedBassPan = 0f
-        smoothedSidePan = 0f
-        headShadowL = 0f
-        headShadowR = 0f
+        erDampL = 0f
+        erDampR = 0f
         itdBufferL.fill(0f)
         itdBufferR.fill(0f)
         itdIndex = 0
+        erBufferL.fill(0f)
+        erBufferR.fill(0f)
+        erIndex = 0
         smoothedWet = 0f
-        crossoverLowL.reset()
-        crossoverLowR.reset()
-        crossoverHighL.reset()
-        crossoverHighR.reset()
+        bassAnchorL.reset()
+        bassAnchorR.reset()
+        bassAnchorHpL.reset()
+        bassAnchorHpR.reset()
+        headShadowFilterL.reset()
+        headShadowFilterR.reset()
         leftFilters.forEach(Biquad::reset)
         rightFilters.forEach(Biquad::reset)
         leftDelay.fill(0f)
@@ -356,10 +323,17 @@ class StudioAudioProcessor(
         itdBufferL.fill(0f)
         itdBufferR.fill(0f)
         itdIndex = 0
-        crossoverLowL.reset()
-        crossoverLowR.reset()
-        crossoverHighL.reset()
-        crossoverHighR.reset()
+        erBufferL.fill(0f)
+        erBufferR.fill(0f)
+        erIndex = 0
+        erDampL = 0f
+        erDampR = 0f
+        bassAnchorL.reset()
+        bassAnchorR.reset()
+        bassAnchorHpL.reset()
+        bassAnchorHpR.reset()
+        headShadowFilterL.reset()
+        headShadowFilterR.reset()
         pcmTap.clear()
     }
 
@@ -380,6 +354,27 @@ class StudioAudioProcessor(
         leftDelay  = FloatArray(delayFrames)
         rightDelay = FloatArray(delayFrames)
         delayIndex = 0
+
+        val itdFrames = (sampleRate * 0.005f).toInt().coerceAtLeast(256)
+        itdBufferL = FloatArray(itdFrames)
+        itdBufferR = FloatArray(itdFrames)
+        itdIndex = 0
+
+        val erFrames = (sampleRate * 0.030f).toInt().coerceAtLeast(256)
+        erBufferL = FloatArray(erFrames)
+        erBufferR = FloatArray(erFrames)
+        erIndex = 0
+    }
+
+    private fun readInterpolated(buffer: FloatArray, writeIndex: Int, delaySamples: Float): Float {
+        val size = buffer.size
+        if (size <= 1) return buffer.getOrElse(0) { 0f }
+        val clampedDelay = delaySamples.coerceIn(0f, (size - 2).toFloat())
+        val intDelay = clampedDelay.toInt()
+        val frac = clampedDelay - intDelay
+        val idx0 = (writeIndex - intDelay + size) % size
+        val idx1 = (idx0 - 1 + size) % size
+        return buffer[idx0] * (1f - frac) + buffer[idx1] * frac
     }
 
     private fun applyChannelMode(left: Float, right: Float, mode: ChannelMode): Pair<Float, Float> = when (mode) {
@@ -391,9 +386,13 @@ class StudioAudioProcessor(
     }
 
     private fun softLimit(value: Float): Float {
+        val ceiling = 0.88f
+        val threshold = 0.72f
         val absolute = abs(value)
-        if (absolute <= 0.88f) return value
-        val compressed = 0.88f + (absolute - 0.88f) * 0.14f
-        return if (value < 0f) -compressed.coerceAtMost(0.98f) else compressed.coerceAtMost(0.98f)
+        if (absolute <= threshold) return value
+        val excess = absolute - threshold
+        val headroom = ceiling - threshold
+        val compressed = threshold + headroom * (excess / (excess + headroom))
+        return if (value < 0f) -compressed else compressed
     }
 }
