@@ -201,6 +201,16 @@ class SettingsRepository(private val context: Context) : ExperiencePreferenceSto
         }
     }
 
+    suspend fun updateExperienceUiPreferences(
+        transform: (ExperienceUiPreferences) -> ExperienceUiPreferences,
+    ) {
+        context.settingsDataStore.edit { preferences ->
+            val current = parseExperienceUiPreferences(preferences)
+            val next = transform(current).coerced()
+            preferences[Keys.experienceUiPrefs] = experienceJson.encodeToString(next)
+        }
+    }
+
     suspend fun exportSettingsJson(): String {
         val p = context.settingsDataStore.data.first()
         val theme = p.toThemeSettings()

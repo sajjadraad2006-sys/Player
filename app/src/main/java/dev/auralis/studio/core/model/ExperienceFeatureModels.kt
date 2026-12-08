@@ -19,6 +19,10 @@ data class AudioDspState(
     val loudnessGainMb: Int = 0,
     val loudnessNormalized: Boolean = false,
     val spatialEnabled: Boolean = false,
+    val eightDEnabled: Boolean = false,
+    val eightDSpeed: Float = 0.18f,
+    val eightDDepth: Float = 0.75f,
+    val eightDRoomWarmth: Float = 0.35f,
     val skipSilenceEnabled: Boolean = false,
     val crossfadeSeconds: Int = 0,
     val automixEnabled: Boolean = false,
@@ -39,6 +43,9 @@ data class AudioDspState(
         bassBoostStrength = bassBoostStrength.coerceIn(0, 1000),
         reverbPreset = reverbPreset.coerceIn(0, 6),
         loudnessGainMb = loudnessGainMb.coerceIn(0, 1500),
+        eightDSpeed = eightDSpeed.coerceIn(0.05f, 0.8f),
+        eightDDepth = eightDDepth.coerceIn(0f, 1f),
+        eightDRoomWarmth = eightDRoomWarmth.coerceIn(0f, 1f),
         crossfadeSeconds = crossfadeSeconds.coerceIn(0, 15),
         speed = speed.coerceIn(0.25f, 3.0f),
         pitch = pitch.coerceIn(0.5f, 2.0f),
@@ -285,6 +292,17 @@ data class SharedUrlResolution(
 
 @Immutable
 @Serializable
+enum class PlayerSurfaceMode {
+    STANDARD,
+    VINYL,
+    LIQUID_ARC,
+    RING,
+    CASSETTE,
+    SCROLLABLE,
+}
+
+@Immutable
+@Serializable
 enum class CubicPlayerSurface {
     STANDARD,
     LIQUID_ARC,
@@ -341,6 +359,7 @@ enum class LastWaveLyricsStyle {
     DEFAULT,
     FLOW,
     HALO,
+    SWEPT,
 }
 
 @Immutable
@@ -356,6 +375,10 @@ enum class LastWaveNavMode {
 data class ExperienceUiPreferences(
     val bitchordLiquidGlass: Boolean = true,
     val bitchordArtworkMesh: Boolean = true,
+    val playerSurfaceMode: PlayerSurfaceMode = PlayerSurfaceMode.STANDARD,
+    val seekbarStyle: String = "WavyRolling",
+    val lyricsStyle: LastWaveLyricsStyle = LastWaveLyricsStyle.FLOW,
+    val backdropStyle: String = "ArtworkMesh",
     val cubicPlayerSurface: CubicPlayerSurface = CubicPlayerSurface.STANDARD,
     val cubicSeekbarType: CubicSeekbarType = CubicSeekbarType.WAVY,
     val cubicAnimatedShader: CubicAnimatedShader = CubicAnimatedShader.ARTWORK_MESH,
@@ -368,6 +391,67 @@ data class ExperienceUiPreferences(
     val lyricsFontScale: Float = 1.0f,
 ) {
     fun coerced(): ExperienceUiPreferences = copy(
+        seekbarStyle = seekbarStyle.ifBlank { "WavyRolling" },
+        backdropStyle = backdropStyle.ifBlank { "ArtworkMesh" },
         lyricsFontScale = lyricsFontScale.coerceIn(0.75f, 1.6f),
     )
+
+    fun withUnifiedSurface(mode: PlayerSurfaceMode): ExperienceUiPreferences = copy(
+        playerSurfaceMode = mode,
+        cubicPlayerSurface = when (mode) {
+            PlayerSurfaceMode.STANDARD -> CubicPlayerSurface.STANDARD
+            PlayerSurfaceMode.VINYL, PlayerSurfaceMode.RING -> CubicPlayerSurface.RING
+            PlayerSurfaceMode.LIQUID_ARC -> CubicPlayerSurface.LIQUID_ARC
+            PlayerSurfaceMode.CASSETTE -> CubicPlayerSurface.CASSETTE
+            PlayerSurfaceMode.SCROLLABLE -> CubicPlayerSurface.SCROLLABLE
+        },
+    )
+
+    fun withUnifiedSeekbar(styleName: String): ExperienceUiPreferences {
+        val safeName = styleName.ifBlank { "WavyRolling" }
+        val mappedCubic = when (safeName) {
+            "ThinCapsule" -> CubicSeekbarType.THIN_BAR
+            "WavyRolling" -> CubicSeekbarType.WAVY
+            "LiquidWaveform", "Ocean" -> CubicSeekbarType.OCEAN
+            "PinBar" -> CubicSeekbarType.PIN_BAR
+            "BodiedBar" -> CubicSeekbarType.BODIED_BAR
+            "AudioBars" -> CubicSeekbarType.AUDIO_BARS
+            "ColoredBar" -> CubicSeekbarType.COLORED_BAR
+            else -> CubicSeekbarType.DEFAULT
+        }
+        val mappedLastWave = when (safeName) {
+            "WavyRolling", "Ocean" -> LastWaveSeekbarStyle.WAVY
+            "LiquidWaveform", "AudioBars", "ColoredBar" -> LastWaveSeekbarStyle.WAVEFORM
+            else -> LastWaveSeekbarStyle.DEFAULT
+        }
+        return copy(
+            seekbarStyle = safeName,
+            cubicSeekbarType = mappedCubic,
+            lastwaveSeekbarStyle = mappedLastWave,
+        )
+    }
+
+    fun withUnifiedLyrics(style: LastWaveLyricsStyle): ExperienceUiPreferences = copy(
+        lyricsStyle = style,
+        lastwaveLyricsStyle = style,
+    )
+
+    fun withUnifiedBackdrop(styleName: String): ExperienceUiPreferences {
+        val safeName = styleName.ifBlank { "ArtworkMesh" }
+        val mappedShader = when (safeName) {
+            "ArtworkMesh" -> CubicAnimatedShader.ARTWORK_MESH
+            "FluidWave" -> CubicAnimatedShader.FLUID_WAVE
+            "MesmerizingLens" -> CubicAnimatedShader.MESMERIZING_LENS
+            "PurpleLiquid" -> CubicAnimatedShader.PURPLE_LIQUID
+            "OilFlow" -> CubicAnimatedShader.OIL_FLOW
+            "GoldenMagma" -> CubicAnimatedShader.GOLDEN_MAGMA
+            "BlackCherryCosmos" -> CubicAnimatedShader.BLACK_CHERRY_COSMOS
+            "BlurredCover" -> CubicAnimatedShader.BLURRED_COVER
+            else -> CubicAnimatedShader.ARTWORK_MESH
+        }
+        return copy(
+            backdropStyle = safeName,
+            cubicAnimatedShader = mappedShader,
+        )
+    }
 }
