@@ -30,6 +30,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -479,7 +480,10 @@ fun BitChordSearchScreen(
                             actionLabel = "${localResults.size}",
                         )
                     }
-                    items(localResults.take(if (scope == BitChordSearchScope.LIBRARY) 80 else 12), key = { "loc_${it.uri}" }) { track ->
+                    itemsIndexed(
+                        items = localResults.take(if (scope == BitChordSearchScope.LIBRARY) 80 else 12),
+                        key = { idx, track -> "loc_${idx}_${track.uri}" },
+                    ) { _, track ->
                         BitChordTrackRow(
                             track = track,
                             isActive = track.uri == activeTrackUri,
@@ -524,7 +528,10 @@ fun BitChordSearchScreen(
                                 actionLabel = "${onlineResults.size}+",
                             )
                         }
-                        items(onlineResults, key = { "onl_${it.uiKey}" }) { rec ->
+                        itemsIndexed(
+                            items = onlineResults,
+                            key = { idx, rec -> "onl_${idx}_${rec.uiKey}" },
+                        ) { _, rec ->
                             OnlineTrackRow(
                                 recording = rec,
                                 onPlay = { onPlayOnlineTrack(rec) },

@@ -46,6 +46,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Favorite
@@ -130,6 +131,7 @@ fun FrostedTopBar(
     onOpenReplay: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenExperiencePicker: () -> Unit,
+    onOpenFeaturesHub: (() -> Unit)? = null,
     topPalette: ArtworkVisualPalette? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -229,6 +231,20 @@ fun FrostedTopBar(
                         tint = colors.accentRed,
                         modifier = Modifier.size(19.dp),
                     )
+                }
+
+                if (onOpenFeaturesHub != null) {
+                    FrostedCircleControl(
+                        onClick = onOpenFeaturesHub,
+                        contentDescription = "Features Hub",
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DashboardCustomize,
+                            contentDescription = "Features Hub",
+                            tint = colors.onBackground,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
                 }
 
                 FrostedCircleControl(

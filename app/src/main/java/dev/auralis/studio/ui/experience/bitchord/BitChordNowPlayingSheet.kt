@@ -63,6 +63,7 @@ import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -133,8 +134,10 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import dev.auralis.studio.core.model.AudioDspState
+import dev.auralis.studio.core.model.LastWaveLyricsStyle
 import dev.auralis.studio.core.model.LyricsLine
 import dev.auralis.studio.core.model.LyricsUiState
+import dev.auralis.studio.core.model.PlayerSurfaceMode
 import dev.auralis.studio.core.model.SyncedLyrics
 import dev.auralis.studio.core.model.Track
 import dev.auralis.studio.core.model.VideoCommentItem
@@ -143,11 +146,17 @@ import dev.auralis.studio.lyrics.LyricsClock
 import dev.auralis.studio.online.CanonicalRecording
 import dev.auralis.studio.playback.PlaybackUiState
 import dev.auralis.studio.ui.experience.shared.AnimatedShaderBackground
+import dev.auralis.studio.ui.experience.shared.ArcTouchSeekbar
 import dev.auralis.studio.ui.experience.shared.ArtworkMeshBackdrop
 import dev.auralis.studio.ui.experience.shared.BackdropShaderStyle
+import dev.auralis.studio.ui.experience.shared.CassetteTapeSurface
+import dev.auralis.studio.ui.experience.shared.ExperienceSeekbar
 import dev.auralis.studio.ui.experience.shared.LyricsEditorDialog
 import dev.auralis.studio.ui.experience.shared.LyricsShareCardDialog
+import dev.auralis.studio.ui.experience.shared.RingProgressSurface
+import dev.auralis.studio.ui.experience.shared.SeekbarStyle
 import dev.auralis.studio.ui.experience.shared.ThinCapsuleSeekbar
+import dev.auralis.studio.ui.experience.shared.VinylTurntableSurface
 import dev.auralis.studio.ui.experience.shared.rememberArtworkVisualPalette
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -174,6 +183,11 @@ fun BitChordNowPlayingSheet(
     sleepTimerRemainingMs: Long?,
     artworkMeshEnabled: Boolean,
     lyricsFontScale: Float,
+    playerSurfaceMode: PlayerSurfaceMode = PlayerSurfaceMode.STANDARD,
+    seekbarStyleName: String = "WavyRolling",
+    backdropStyleName: String = "ArtworkMesh",
+    lyricsStyle: LastWaveLyricsStyle = LastWaveLyricsStyle.FLOW,
+    accentColor: Color = BitChordPaletteTokens.AccentRed,
     isFavorite: Boolean,
     videoComments: List<VideoCommentItem>,
     isLoadingComments: Boolean,
@@ -195,6 +209,7 @@ fun BitChordNowPlayingSheet(
     onOpenEqualizer: () -> Unit,
     onOpenSignalPath: () -> Unit,
     onOpenDualDeck: () -> Unit,
+    onOpenCustomization: () -> Unit = {},
     onStartSleepTimer: (Int) -> Unit,
     onStartSleepEndOfTrack: () -> Unit,
     onCancelSleepTimer: () -> Unit,
@@ -283,25 +298,19 @@ fun BitChordNowPlayingSheet(
             .offset { IntOffset(0, sheetOffsetY.value.roundToInt().coerceAtLeast(0)) }
             .background(BitChordPaletteTokens.PlayerFallbackBackdrop),
     ) {
-        // Backdrop: 6x6 Artwork Mesh or Blurred Cover shader
-        if (artworkMeshEnabled) {
-            ArtworkMeshBackdrop(
-                artworkUri = track.artworkUri,
-                isPlaying = playbackState.isPlaying,
-                blurRadius = 46.dp,
-                scrimAlpha = 0.38f,
-                modifier = Modifier.fillMaxSize(),
-            )
-        } else {
-            AnimatedShaderBackground(
-                style = BackdropShaderStyle.BlurredCover,
-                artworkUri = track.artworkUri,
-                palette = visualPalette,
-                isPlaying = playbackState.isPlaying,
-                scrimAlpha = 0.48f,
-                modifier = Modifier.fillMaxSize(),
-            )
+        // Backdrop: Resolved BackdropShaderStyle (ArtworkMesh, FluidWave, BlurredCover, etc.)
+        val resolvedBackdropStyle = remember(backdropStyleName, artworkMeshEnabled) {
+            BackdropShaderStyle.entries.firstOrNull { it.name.equals(backdropStyleName, ignoreCase = true) }
+                ?: if (artworkMeshEnabled) BackdropShaderStyle.ArtworkMesh else BackdropShaderStyle.BlurredCover
         }
+        AnimatedShaderBackground(
+            style = resolvedBackdropStyle,
+            artworkUri = track.artworkUri,
+            palette = visualPalette,
+            isPlaying = playbackState.isPlaying,
+            scrimAlpha = 0.44f,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         Column(
             modifier = Modifier
@@ -410,11 +419,19 @@ fun BitChordNowPlayingSheet(
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("EQ & 11×11 Tone Pad", color = Color.White) },
-                            leadingIcon = { Icon(Icons.Rounded.Equalizer, null, tint = Color.White) },
+                            text = { Text("EQ, 8D Audio & Tone Pad", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Rounded.Equalizer, null, tint = if (dspState.eightDEnabled) accentColor else Color.White) },
                             onClick = {
                                 showOverflowMenu = false
                                 onOpenEqualizer()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Studio Customization", color = Color.White) },
+                            leadingIcon = { Icon(Icons.Rounded.Palette, null, tint = accentColor) },
+                            onClick = {
+                                showOverflowMenu = false
+                                onOpenCustomization()
                             },
                         )
                         DropdownMenuItem(
@@ -465,51 +482,215 @@ fun BitChordNowPlayingSheet(
                                 verticalArrangement = Arrangement.SpaceEvenly,
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                // Framed 12.dp Artwork Sleeve (scales to 0.88f when paused!)
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f, fill = false)
-                                        .fillMaxWidth()
-                                        .padding(vertical = 8.dp)
-                                        .offset { IntOffset(artworkSwipeX.value.roundToInt(), 0) }
-                                        .pointerInput(track.uri) {
-                                            detectHorizontalDragGestures(
-                                                onHorizontalDrag = { _, drag ->
-                                                    scope.launch {
-                                                        artworkSwipeX.snapTo((artworkSwipeX.value + drag).coerceIn(-260f, 260f))
-                                                    }
-                                                },
-                                                onDragEnd = {
-                                                    val d = artworkSwipeX.value
-                                                    if (d <= -swipeSkipThresholdPx) onSkipNext()
-                                                    else if (d >= swipeSkipThresholdPx) onSkipPrevious()
-                                                    scope.launch { artworkSwipeX.animateTo(0f, spring()) }
-                                                },
-                                                onDragCancel = {
-                                                    scope.launch { artworkSwipeX.animateTo(0f, spring()) }
-                                                },
+                                // Player Surface Mode (STANDARD / VINYL / LIQUID_ARC / RING / CASSETTE / SCROLLABLE)
+                                when (playerSurfaceMode) {
+                                    PlayerSurfaceMode.VINYL -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f, fill = false)
+                                                .fillMaxWidth()
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            VinylTurntableSurface(
+                                                artworkUri = track.artworkUri,
+                                                isPlaying = playbackState.isPlaying,
+                                                accentColor = accentColor,
+                                                onTogglePlay = onPlayPause,
+                                                modifier = Modifier
+                                                    .fillMaxWidth(0.86f)
+                                                    .aspectRatio(1f),
                                             )
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    BitChordArtworkImage(
-                                        artworkUri = track.artworkUri,
-                                        contentDescription = track.title,
-                                        shape = BitChordShapes.Sleeve,
-                                        modifier = Modifier
-                                            .fillMaxWidth(0.92f)
-                                            .aspectRatio(1f)
-                                            .graphicsLayer {
-                                                scaleX = sleeveScale
-                                                scaleY = sleeveScale
-                                            }
-                                            .shadow(
-                                                elevation = if (playbackState.isPlaying) 28.dp else 10.dp,
+                                        }
+                                    }
+
+                                    PlayerSurfaceMode.LIQUID_ARC -> {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f, fill = false)
+                                                .fillMaxWidth()
+                                                .padding(vertical = 4.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center,
+                                        ) {
+                                            BitChordArtworkImage(
+                                                artworkUri = track.artworkUri,
+                                                contentDescription = track.title,
+                                                shape = CircleShape,
+                                                modifier = Modifier
+                                                    .fillMaxWidth(0.68f)
+                                                    .aspectRatio(1f)
+                                                    .graphicsLayer {
+                                                        scaleX = sleeveScale
+                                                        scaleY = sleeveScale
+                                                    }
+                                                    .shadow(
+                                                        elevation = if (playbackState.isPlaying) 24.dp else 10.dp,
+                                                        shape = CircleShape,
+                                                        ambientColor = Color.Black.copy(alpha = 0.55f),
+                                                        spotColor = Color.Black.copy(alpha = 0.55f),
+                                                    ),
+                                            )
+                                            Spacer(Modifier.height(6.dp))
+                                            ArcTouchSeekbar(
+                                                progress = liveProgress,
+                                                onSeek = { frac ->
+                                                    isScrubbing = true
+                                                    scrubFraction = frac.coerceIn(0f, 1f)
+                                                },
+                                                onSeekFinished = {
+                                                    onSeekTo((scrubFraction * durationMs).roundToInt().toLong())
+                                                    isScrubbing = false
+                                                },
+                                                activeColor = accentColor,
+                                                inactiveColor = Color.White.copy(alpha = 0.24f),
+                                            )
+                                        }
+                                    }
+
+                                    PlayerSurfaceMode.RING -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f, fill = false)
+                                                .fillMaxWidth()
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            RingProgressSurface(
+                                                artworkUri = track.artworkUri,
+                                                progress = liveProgress,
+                                                onSeek = { frac ->
+                                                    onSeekTo((frac.coerceIn(0f, 1f) * durationMs).roundToInt().toLong())
+                                                },
+                                                modifier = Modifier.fillMaxWidth(0.82f),
+                                            )
+                                        }
+                                    }
+
+                                    PlayerSurfaceMode.CASSETTE -> {
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f, fill = false)
+                                                .fillMaxWidth()
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            val elapsedMs = if (isScrubbing) (scrubFraction * durationMs).toLong() else playbackState.positionMs
+                                            CassetteTapeSurface(
+                                                artworkUri = track.artworkUri,
+                                                progress = liveProgress,
+                                                isPlaying = playbackState.isPlaying,
+                                                accentColor = accentColor,
+                                                positionLabel = formatBitChordDuration(elapsedMs),
+                                                durationLabel = formatBitChordDuration(durationMs),
+                                                onSeek = { frac ->
+                                                    onSeekTo((frac.coerceIn(0f, 1f) * durationMs).roundToInt().toLong())
+                                                },
+                                                modifier = Modifier.fillMaxWidth(0.95f),
+                                            )
+                                        }
+                                    }
+
+                                    PlayerSurfaceMode.SCROLLABLE -> {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f, fill = false)
+                                                .fillMaxWidth()
+                                                .verticalScroll(rememberScrollState())
+                                                .padding(vertical = 8.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        ) {
+                                            BitChordArtworkImage(
+                                                artworkUri = track.artworkUri,
+                                                contentDescription = track.title,
                                                 shape = BitChordShapes.Sleeve,
-                                                ambientColor = Color.Black.copy(alpha = 0.60f),
-                                                spotColor = Color.Black.copy(alpha = 0.60f),
-                                            ),
-                                    )
+                                                modifier = Modifier
+                                                    .fillMaxWidth(0.76f)
+                                                    .aspectRatio(1f)
+                                                    .graphicsLayer {
+                                                        scaleX = sleeveScale
+                                                        scaleY = sleeveScale
+                                                    },
+                                            )
+                                            if (lyricsState is LyricsUiState.Found && lyricsState.lyrics.lines.isNotEmpty()) {
+                                                val activeIdx = lyricsState.lyrics.activeIndex(clockPositionMs).coerceAtLeast(0)
+                                                val previewLines = lyricsState.lyrics.lines
+                                                    .drop((activeIdx - 1).coerceAtLeast(0))
+                                                    .take(4)
+                                                Surface(
+                                                    onClick = { activeDeck = BitChordPlayerDeck.LYRICS },
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    color = Color.White.copy(alpha = 0.08f),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(12.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        previewLines.forEach { line ->
+                                                            Text(
+                                                                text = line.text.ifBlank { "..." },
+                                                                style = MaterialTheme.typography.bodyMedium,
+                                                                color = Color.White.copy(alpha = 0.85f),
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    PlayerSurfaceMode.STANDARD -> {
+                                        // Framed 12.dp Artwork Sleeve (scales to 0.88f when paused!)
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f, fill = false)
+                                                .fillMaxWidth()
+                                                .padding(vertical = 8.dp)
+                                                .offset { IntOffset(artworkSwipeX.value.roundToInt(), 0) }
+                                                .pointerInput(track.uri) {
+                                                    detectHorizontalDragGestures(
+                                                        onHorizontalDrag = { _, drag ->
+                                                            scope.launch {
+                                                                artworkSwipeX.snapTo((artworkSwipeX.value + drag).coerceIn(-260f, 260f))
+                                                            }
+                                                        },
+                                                        onDragEnd = {
+                                                            val d = artworkSwipeX.value
+                                                            if (d <= -swipeSkipThresholdPx) onSkipNext()
+                                                            else if (d >= swipeSkipThresholdPx) onSkipPrevious()
+                                                            scope.launch { artworkSwipeX.animateTo(0f, spring()) }
+                                                        },
+                                                        onDragCancel = {
+                                                            scope.launch { artworkSwipeX.animateTo(0f, spring()) }
+                                                        },
+                                                    )
+                                                },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            BitChordArtworkImage(
+                                                artworkUri = track.artworkUri,
+                                                contentDescription = track.title,
+                                                shape = BitChordShapes.Sleeve,
+                                                modifier = Modifier
+                                                    .fillMaxWidth(0.92f)
+                                                    .aspectRatio(1f)
+                                                    .graphicsLayer {
+                                                        scaleX = sleeveScale
+                                                        scaleY = sleeveScale
+                                                    }
+                                                    .shadow(
+                                                        elevation = if (playbackState.isPlaying) 28.dp else 10.dp,
+                                                        shape = BitChordShapes.Sleeve,
+                                                        ambientColor = Color.Black.copy(alpha = 0.60f),
+                                                        spotColor = Color.Black.copy(alpha = 0.60f),
+                                                    ),
+                                            )
+                                        }
+                                    }
                                 }
 
                                 // Title, Artist & Star/Heart Like
@@ -560,6 +741,8 @@ fun BitChordNowPlayingSheet(
                                 lyricsState = lyricsState,
                                 positionMs = clockPositionMs,
                                 fontScale = lyricsFontScale,
+                                lyricsStyle = lyricsStyle,
+                                accentColor = accentColor,
                                 onSeekTo = onSeekTo,
                                 onRetry = onRetryLyrics,
                                 onTranslate = onTranslateLyrics,
@@ -599,14 +782,19 @@ fun BitChordNowPlayingSheet(
 
             Spacer(Modifier.height(10.dp))
 
-            // ThinCapsuleSeekbar (7dp -> 12dp active) + PlaybackQualityBadge
+            // ExperienceSeekbar (supports all 9 styles) + PlaybackQualityBadge
+            val resolvedSeekbarStyle = remember(seekbarStyleName) {
+                SeekbarStyle.entries.firstOrNull { it.name.equals(seekbarStyleName, ignoreCase = true) }
+                    ?: SeekbarStyle.WavyRolling
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 560.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                ThinCapsuleSeekbar(
+                ExperienceSeekbar(
+                    style = resolvedSeekbarStyle,
                     progress = liveProgress,
                     onSeek = { frac ->
                         isScrubbing = true
@@ -617,7 +805,9 @@ fun BitChordNowPlayingSheet(
                         isScrubbing = false
                     },
                     isPlaying = playbackState.isPlaying,
-                    activeColor = Color.White,
+                    activeColor = accentColor,
+                    secondaryColor = visualPalette.vibrant,
+                    tertiaryColor = visualPalette.dominant,
                     inactiveColor = Color.White.copy(alpha = 0.24f),
                 )
 
@@ -1205,6 +1395,8 @@ private fun BitChordLyricsPanel(
     lyricsState: LyricsUiState,
     positionMs: Long,
     fontScale: Float,
+    lyricsStyle: LastWaveLyricsStyle = LastWaveLyricsStyle.FLOW,
+    accentColor: Color = BitChordPaletteTokens.AccentRed,
     onSeekTo: (Long) -> Unit,
     onRetry: () -> Unit,
     onTranslate: () -> Unit,
@@ -1317,10 +1509,33 @@ private fun BitChordLyricsPanel(
                             else -> 0.40f
                         }
 
+                        val activeScale by animateFloatAsState(
+                            targetValue = when {
+                                !isActive -> 1.0f
+                                lyricsStyle == LastWaveLyricsStyle.FLOW -> 1.06f
+                                else -> 1.02f
+                            },
+                            animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+                            label = "lyric_scale",
+                        )
+
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = activeScale
+                                    scaleY = activeScale
+                                }
                                 .clip(RoundedCornerShape(12.dp))
+                                .then(
+                                    if (isActive && lyricsStyle == LastWaveLyricsStyle.HALO) {
+                                        Modifier
+                                            .background(accentColor.copy(alpha = 0.22f))
+                                            .border(0.5.dp, accentColor.copy(alpha = 0.55f), RoundedCornerShape(12.dp))
+                                    } else {
+                                        Modifier
+                                    },
+                                )
                                 .clickable {
                                     if (lyrics.synced && line.timeMs >= 0L) {
                                         onSeekTo(lyrics.seekPositionFor(line))
@@ -1328,7 +1543,7 @@ private fun BitChordLyricsPanel(
                                         onShareLine(idx)
                                     }
                                 }
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             if (isActive && !line.words.isNullOrEmpty()) {
@@ -1338,13 +1553,22 @@ private fun BitChordLyricsPanel(
                                         val wordActive = adjustedMs >= w.startTimeMs &&
                                             (w.endTimeMs < 0L || adjustedMs <= w.endTimeMs)
                                         val wordPassed = adjustedMs > w.startTimeMs
+                                        val wordColor = if (lyricsStyle == LastWaveLyricsStyle.SWEPT) {
+                                            when {
+                                                wordActive -> accentColor
+                                                wordPassed -> Color.White
+                                                else -> Color.White.copy(alpha = 0.42f)
+                                            }
+                                        } else {
+                                            when {
+                                                wordActive -> Color.White
+                                                wordPassed -> Color.White.copy(alpha = 0.88f)
+                                                else -> Color.White.copy(alpha = 0.48f)
+                                            }
+                                        }
                                         withStyle(
                                             SpanStyle(
-                                                color = when {
-                                                    wordActive -> Color.White
-                                                    wordPassed -> Color.White.copy(alpha = 0.88f)
-                                                    else -> Color.White.copy(alpha = 0.48f)
-                                                },
+                                                color = wordColor,
                                                 fontWeight = if (wordActive) FontWeight.ExtraBold else FontWeight.Bold,
                                             ),
                                         ) {

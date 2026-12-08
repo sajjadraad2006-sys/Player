@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.auralis.studio.core.model.AppearanceMode
 import dev.auralis.studio.core.model.ThemeModeResolver
+import dev.auralis.studio.ui.experience.shared.ArtworkVisualPalette
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.min
@@ -344,12 +345,42 @@ private val BitChordLightColorScheme = lightColorScheme(
 @Composable
 fun BitChordTheme(
     appearanceMode: AppearanceMode = AppearanceMode.SYSTEM,
+    dynamicColorsEnabled: Boolean = false,
+    dynamicPalette: ArtworkVisualPalette? = null,
+    customAccentArgb: Long? = null,
     content: @Composable () -> Unit,
 ) {
     val systemDark = isSystemInDarkTheme()
     val isDark = ThemeModeResolver.isDark(appearanceMode, systemDark)
-    val extraColors = if (isDark) BitChordExtraColors.Dark else BitChordExtraColors.Light
-    val colorScheme = if (isDark) BitChordDarkColorScheme else BitChordLightColorScheme
+    val isAmoled = ThemeModeResolver.isAmoled(appearanceMode)
+    val resolvedAccent = when {
+        dynamicColorsEnabled && dynamicPalette != null -> dynamicPalette.vibrant
+        customAccentArgb != null && customAccentArgb != 0L -> Color(customAccentArgb)
+        else -> BitChordPaletteTokens.AccentRed
+    }
+    val baseExtra = if (isDark) BitChordExtraColors.Dark else BitChordExtraColors.Light
+    val extraColors = baseExtra.copy(
+        accentRed = resolvedAccent,
+        background = when {
+            !isDark -> baseExtra.background
+            isAmoled -> Color.Black
+            else -> Color(0xFF0A0A0D)
+        },
+        surface = when {
+            !isDark -> baseExtra.surface
+            isAmoled -> Color(0xFF070709)
+            else -> baseExtra.surface
+        },
+    )
+    val baseScheme = if (isDark) BitChordDarkColorScheme else BitChordLightColorScheme
+    val colorScheme = baseScheme.copy(
+        primaryContainer = resolvedAccent,
+        secondary = resolvedAccent,
+        tertiary = resolvedAccent.copy(alpha = 0.78f),
+        background = extraColors.background,
+        surface = extraColors.surface,
+        surfaceContainerLowest = extraColors.background,
+    )
 
     CompositionLocalProvider(LocalBitChordColors provides extraColors) {
         MaterialTheme(
