@@ -58,6 +58,10 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.DashboardCustomize
+import androidx.compose.material.icons.rounded.Equalizer
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.ui.input.pointer.pointerInput
@@ -124,6 +128,9 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import coil.compose.AsyncImage
 import dev.auralis.studio.R
+import dev.auralis.studio.core.model.ExperienceUiPreferences
+import dev.auralis.studio.core.model.LastWaveLyricsStyle
+import dev.auralis.studio.core.model.PlayerSurfaceMode
 import dev.auralis.studio.core.model.SyncedLyrics
 import dev.auralis.studio.core.model.LyricsUiState
 import dev.auralis.studio.core.model.Track
@@ -137,6 +144,14 @@ import dev.auralis.studio.playback.PlaybackUiState
 import dev.auralis.studio.ui.components.GlassCard
 import dev.auralis.studio.ui.components.PagerDotIndicator
 import dev.auralis.studio.ui.components.TrackArtwork
+import dev.auralis.studio.ui.experience.shared.AnimatedShaderBackground
+import dev.auralis.studio.ui.experience.shared.ArcTouchSeekbar
+import dev.auralis.studio.ui.experience.shared.BackdropShaderStyle
+import dev.auralis.studio.ui.experience.shared.CassetteTapeSurface
+import dev.auralis.studio.ui.experience.shared.ExperienceSeekbar
+import dev.auralis.studio.ui.experience.shared.RingProgressSurface
+import dev.auralis.studio.ui.experience.shared.SeekbarStyle
+import dev.auralis.studio.ui.experience.shared.VinylTurntableSurface
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.isActive
 import kotlin.math.exp
@@ -207,6 +222,13 @@ fun PlayerScreen(
     onSelectLyricsCandidate: (dev.auralis.studio.lyrics.LrclibTrack) -> Unit = {},
     onRequestLyricsTranslation: () -> Unit = {},
     onOpenRecommendations: () -> Unit = {},
+    experienceUiPrefs: ExperienceUiPreferences = ExperienceUiPreferences(),
+    onOpenCustomization: () -> Unit = {},
+    onOpenFeaturesHub: () -> Unit = {},
+    onOpenDualDeck: () -> Unit = {},
+    onOpenEqualizer8D: () -> Unit = {},
+    eightDActive: Boolean = false,
+    deckBPlaying: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     BackHandler(onBack = onBack)
@@ -230,60 +252,19 @@ fun PlayerScreen(
     }
 
     Box(modifier.fillMaxSize().background(colors.background)) {
-        // Dynamic, luminous ambient background (Never flat black)
-        val rawArtUri = track?.artworkUri
-        val bgModel: Any? = remember(rawArtUri) {
-            if (rawArtUri.isNullOrBlank()) null
-            else if (rawArtUri.startsWith("/") && !rawArtUri.startsWith("content://") && !rawArtUri.startsWith("file://")) {
-                java.io.File(rawArtUri)
-            } else {
-                rawArtUri
-            }
+        // Dynamic, unified shader / blurred-cover backdrop
+        val resolvedBackdrop = remember(experienceUiPrefs.backdropStyle) {
+            BackdropShaderStyle.entries.firstOrNull {
+                it.name.equals(experienceUiPrefs.backdropStyle, ignoreCase = true)
+            } ?: BackdropShaderStyle.ArtworkMesh
         }
-
-        if (bgModel != null) {
-            // 1. Softly blurred, scaled ambient artwork
-            AsyncImage(
-                model = bgModel,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .scale(1.25f)
-                    .blur(48.dp),
-            )
-            // 2. Luminous color wash & gentle vignette (keeps colors alive and text readable)
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color.Black.copy(alpha = 0.22f),
-                                Color.Black.copy(alpha = 0.42f),
-                                Color.Black.copy(alpha = 0.68f),
-                            ),
-                        ),
-                    ),
-            )
-        } else {
-            // 3. Ambient dynamic glowing gradient when artwork is loading or absent
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                colors.primary.copy(alpha = 0.35f),
-                                colors.secondary.copy(alpha = 0.20f),
-                                colors.surfaceVariant.copy(alpha = 0.15f),
-                                colors.background,
-                            ),
-                            radius = 1200f,
-                        ),
-                    ),
-            )
-        }
+        AnimatedShaderBackground(
+            style = resolvedBackdrop,
+            artworkUri = track?.artworkUri,
+            isPlaying = state.isPlaying,
+            scrimAlpha = 0.44f,
+            modifier = Modifier.fillMaxSize(),
+        )
 
         Column(Modifier.fillMaxSize().systemBarsPadding()) {
             // ── Top app bar ──────────────────────────────────────────────────
@@ -309,19 +290,35 @@ fun PlayerScreen(
                     style = MaterialTheme.typography.titleMedium,
                     color = colors.onBackground,
                 )
-                IconButton(onClick = onToggleFavorite, enabled = track != null) {
-                    AnimatedContent(
-                        targetState = isFavorite,
-                        transitionSpec = {
-                            (scaleIn(spring(Spring.DampingRatioMediumBouncy)) + fadeIn()) togetherWith fadeOut()
-                        },
-                        label = "fav",
-                    ) { fav ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onOpenCustomization) {
                         Icon(
-                            if (fav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = stringResource(if (fav) R.string.remove_favorite else R.string.favorite),
-                            tint = if (fav) colors.primary else colors.onBackground,
+                            Icons.Rounded.Palette,
+                            contentDescription = "Customize Player",
+                            tint = colors.onBackground.copy(alpha = 0.85f),
                         )
+                    }
+                    IconButton(onClick = onOpenFeaturesHub) {
+                        Icon(
+                            Icons.Rounded.DashboardCustomize,
+                            contentDescription = "Studio Features Hub",
+                            tint = if (eightDActive || deckBPlaying) colors.primary else colors.onBackground.copy(alpha = 0.85f),
+                        )
+                    }
+                    IconButton(onClick = onToggleFavorite, enabled = track != null) {
+                        AnimatedContent(
+                            targetState = isFavorite,
+                            transitionSpec = {
+                                (scaleIn(spring(Spring.DampingRatioMediumBouncy)) + fadeIn()) togetherWith fadeOut()
+                            },
+                            label = "fav",
+                        ) { fav ->
+                            Icon(
+                                if (fav) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                contentDescription = stringResource(if (fav) R.string.remove_favorite else R.string.favorite),
+                                tint = if (fav) colors.primary else colors.onBackground,
+                            )
+                        }
                     }
                 }
             }
@@ -356,6 +353,8 @@ fun PlayerScreen(
                         onLoadCandidates       = onLoadLyricsCandidates,
                         onSelectCandidate      = onSelectLyricsCandidate,
                         onRequestTranslation   = onRequestLyricsTranslation,
+                        lyricsStyle            = experienceUiPrefs.lyricsStyle,
+                        lyricsFontScale        = experienceUiPrefs.lyricsFontScale,
                     )
                     PAGE_PLAYER     -> PlayerPage(
                         state               = state,
@@ -384,6 +383,13 @@ fun PlayerScreen(
                         onSetPointB         = { if (pointA >= 0 && state.positionMs > pointA) pointB = state.positionMs },
                         onClearAB           = { pointA = -1; pointB = -1 },
                         onOpenRecommendations = onOpenRecommendations,
+                        experienceUiPrefs   = experienceUiPrefs,
+                        onOpenCustomization = onOpenCustomization,
+                        onOpenFeaturesHub   = onOpenFeaturesHub,
+                        onOpenDualDeck      = onOpenDualDeck,
+                        onOpenEqualizer8D   = onOpenEqualizer8D,
+                        eightDActive        = eightDActive,
+                        deckBPlaying        = deckBPlaying,
                     )
                     PAGE_VISUALIZER -> VisualizerPage(
                         bands     = visualizerBands,
@@ -499,34 +505,101 @@ private fun PlayerPage(
     onSetPointB: () -> Unit,
     onClearAB: () -> Unit,
     onOpenRecommendations: () -> Unit = {},
+    experienceUiPrefs: ExperienceUiPreferences = ExperienceUiPreferences(),
+    onOpenCustomization: () -> Unit = {},
+    onOpenFeaturesHub: () -> Unit = {},
+    onOpenDualDeck: () -> Unit = {},
+    onOpenEqualizer8D: () -> Unit = {},
+    eightDActive: Boolean = false,
+    deckBPlaying: Boolean = false,
 ) {
     val colors = MaterialTheme.colorScheme
     val tokens = LocalAuralisTokens.current
+    val safeDuration = state.durationMs.coerceAtLeast(1L)
+    val progressFraction = (state.positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    val resolvedSeekbarStyle = remember(experienceUiPrefs.seekbarStyle) {
+        SeekbarStyle.entries.firstOrNull {
+            it.name.equals(experienceUiPrefs.seekbarStyle, ignoreCase = true)
+        } ?: SeekbarStyle.WavyRolling
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // Artwork — large, 82% width
+        // Player Surface (respects user-chosen PlayerSurfaceMode)
         item {
             Box(
                 Modifier.fillMaxWidth(),
                 contentAlignment = Alignment.Center,
             ) {
-                AnimatedContent(
-                    targetState = track,
-                    transitionSpec = {
-                        (fadeIn(tween(260)) + scaleIn(initialScale = 0.94f, animationSpec = tween(260)))
-                            .togetherWith(fadeOut(tween(180)))
-                    },
-                    label = "player_art_change",
-                ) { currentTrack ->
-                    TrackArtwork(
-                        currentTrack,
-                        Modifier
-                            .fillMaxWidth(0.82f)
-                            .aspectRatio(1f),
-                    )
+                when (experienceUiPrefs.playerSurfaceMode) {
+                    PlayerSurfaceMode.VINYL -> {
+                        VinylTurntableSurface(
+                            artworkUri = track?.artworkUri,
+                            isPlaying = state.isPlaying,
+                            accentColor = colors.primary,
+                            onTogglePlay = onPlayPause,
+                            modifier = Modifier.fillMaxWidth(0.84f),
+                        )
+                    }
+                    PlayerSurfaceMode.CASSETTE -> {
+                        CassetteTapeSurface(
+                            artworkUri = track?.artworkUri,
+                            progress = progressFraction,
+                            isPlaying = state.isPlaying,
+                            accentColor = colors.primary,
+                            positionLabel = DateUtils.formatElapsedTime(state.positionMs / 1_000),
+                            durationLabel = DateUtils.formatElapsedTime(state.durationMs / 1_000),
+                            onSeek = { frac -> onSeek((frac * safeDuration).toLong()) },
+                            modifier = Modifier.fillMaxWidth(0.92f),
+                        )
+                    }
+                    PlayerSurfaceMode.RING -> {
+                        RingProgressSurface(
+                            artworkUri = track?.artworkUri,
+                            progress = progressFraction,
+                            onSeek = { frac -> onSeek((frac * safeDuration).toLong()) },
+                            modifier = Modifier.fillMaxWidth(0.80f),
+                        )
+                    }
+                    PlayerSurfaceMode.LIQUID_ARC -> {
+                        Box(
+                            modifier = Modifier.size(275.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            TrackArtwork(
+                                track = track,
+                                modifier = Modifier
+                                    .size(220.dp)
+                                    .clip(RoundedCornerShape(26.dp)),
+                            )
+                            ArcTouchSeekbar(
+                                progress = progressFraction,
+                                onSeek = { frac -> onSeek((frac * safeDuration).toLong()) },
+                                activeColor = colors.primary,
+                                inactiveColor = colors.onBackground.copy(alpha = 0.24f),
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                    PlayerSurfaceMode.STANDARD, PlayerSurfaceMode.SCROLLABLE -> {
+                        AnimatedContent(
+                            targetState = track,
+                            transitionSpec = {
+                                (fadeIn(tween(260)) + scaleIn(initialScale = 0.94f, animationSpec = tween(260)))
+                                    .togetherWith(fadeOut(tween(180)))
+                            },
+                            label = "player_art_change",
+                        ) { currentTrack ->
+                            TrackArtwork(
+                                currentTrack,
+                                Modifier
+                                    .fillMaxWidth(if (experienceUiPrefs.playerSurfaceMode == PlayerSurfaceMode.SCROLLABLE) 0.74f else 0.82f)
+                                    .aspectRatio(1f),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -571,14 +644,21 @@ private fun PlayerPage(
             }
         }
 
-        // Progress slider
+        // Progress slider (unified ExperienceSeekbar)
         item {
             Column {
-                AuralisSlider(
-                    value         = state.positionMs.coerceAtMost(state.durationMs).toFloat(),
-                    onValueChange = { onSeek(it.toLong()) },
-                    valueRange    = 0f..state.durationMs.coerceAtLeast(1).toFloat(),
-                    enabled       = state.durationMs > 0,
+                ExperienceSeekbar(
+                    style = resolvedSeekbarStyle,
+                    progress = progressFraction,
+                    onSeek = { frac ->
+                        if (state.durationMs > 0) {
+                            onSeek((frac * safeDuration).toLong())
+                        }
+                    },
+                    isPlaying = state.isPlaying,
+                    activeColor = colors.primary,
+                    secondaryColor = colors.secondary,
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(
@@ -772,6 +852,119 @@ private fun PlayerPage(
             }
         }
 
+        // Studio Quick Bar: Dual-Deck | 8D + EQ | Customize | Hub
+        item {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                GlassCard(
+                    modifier = Modifier.weight(1f).bounceClick(),
+                    onClick = onOpenDualDeck,
+                ) {
+                    Row(
+                        Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Equalizer,
+                            contentDescription = null,
+                            tint = if (deckBPlaying) colors.primary else colors.onSurface.copy(0.75f),
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (deckBPlaying) "Deck LIVE" else "Dual-Deck",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (deckBPlaying) colors.primary else colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                GlassCard(
+                    modifier = Modifier.weight(1f).bounceClick(),
+                    onClick = onOpenEqualizer8D,
+                ) {
+                    Row(
+                        Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Headphones,
+                            contentDescription = null,
+                            tint = if (eightDActive) colors.primary else colors.onSurface.copy(0.75f),
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = if (eightDActive) "8D ON" else "8D + EQ",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (eightDActive) colors.primary else colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                GlassCard(
+                    modifier = Modifier.weight(1f).bounceClick(),
+                    onClick = onOpenCustomization,
+                ) {
+                    Row(
+                        Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Palette,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Style",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                GlassCard(
+                    modifier = Modifier.weight(1f).bounceClick(),
+                    onClick = onOpenFeaturesHub,
+                ) {
+                    Row(
+                        Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.DashboardCustomize,
+                            contentDescription = null,
+                            tint = colors.primary,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = "Hub",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+
         // A-B repeat (collapsed by default inside queue card)
         if (pointA >= 0 || pointB > 0 || queueVisible) {
             item {
@@ -919,6 +1112,8 @@ private fun LyricsPage(
     onLoadCandidates: () -> Unit,
     onSelectCandidate: (dev.auralis.studio.lyrics.LrclibTrack) -> Unit,
     onRequestTranslation: () -> Unit = {},
+    lyricsStyle: LastWaveLyricsStyle = LastWaveLyricsStyle.FLOW,
+    lyricsFontScale: Float = 1.0f,
 ) {
     val colors = MaterialTheme.colorScheme
     val listState = rememberLazyListState()
@@ -1344,7 +1539,12 @@ private fun LyricsPage(
                 ) {
                     itemsIndexed(lyrics.lines, key = { i, line -> "$i:${line.timeMs}" }) { index, line ->
                         val isActive = index == activeIndex
-                        val scale by animateFloatAsState(if (isActive) 1.035f else 1f, tween(80), label = "lyric_scale")
+                        val targetScale = when {
+                            isActive && lyricsStyle == LastWaveLyricsStyle.FLOW -> 1.055f
+                            isActive && lyricsStyle != LastWaveLyricsStyle.DEFAULT -> 1.035f
+                            else -> 1f
+                        }
+                        val scale by animateFloatAsState(targetScale, tween(100), label = "lyric_scale")
                         val lineColor by animateColorAsState(
                             when {
                                 isActive -> colors.primary
@@ -1354,6 +1554,15 @@ private fun LyricsPage(
                             tween(80),
                             label = "lyric_color",
                         )
+                        val haloModifier = if (isActive && lyricsStyle == LastWaveLyricsStyle.HALO) {
+                            Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(colors.primary.copy(alpha = 0.14f))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        } else {
+                            Modifier
+                        }
+                        val fontScale = lyricsFontScale.coerceIn(0.75f, 1.60f)
 
                         val adjustedPos = smoothPositionMs - lyrics.offsetMs
                         val annotatedText = if (isActive && line.hasWordTiming) {
@@ -1385,13 +1594,14 @@ private fun LyricsPage(
                             Text(
                                 text = annotatedText,
                                 style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontSize = 20.sp,
-                                    lineHeight = 29.sp,
+                                    fontSize = (20f * fontScale).sp,
+                                    lineHeight = (29f * fontScale).sp,
                                     textDirection = TextDirection.Content,
                                 ),
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(haloModifier)
                                     .scale(scale)
                                     .then(
                                         if (lyrics.synced && line.timeMs >= 0) {
@@ -1409,15 +1619,20 @@ private fun LyricsPage(
                             Text(
                                 text = line.text,
                                 style = MaterialTheme.typography.bodyLarge.copy(
-                                    fontSize = if (isActive) 20.sp else 17.sp,
-                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
-                                    lineHeight = if (isActive) 29.sp else 25.sp,
+                                    fontSize = ((if (isActive) 20f else 17f) * fontScale).sp,
+                                    fontWeight = when {
+                                        isActive && lyricsStyle == LastWaveLyricsStyle.SWEPT -> FontWeight.Bold
+                                        isActive -> FontWeight.SemiBold
+                                        else -> FontWeight.Normal
+                                    },
+                                    lineHeight = ((if (isActive) 29f else 25f) * fontScale).sp,
                                     textDirection = TextDirection.Content,
                                 ),
                                 color = lineColor,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(haloModifier)
                                     .scale(scale)
                                     .then(
                                         if (lyrics.synced && line.timeMs >= 0) {
