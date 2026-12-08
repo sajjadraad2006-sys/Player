@@ -60,9 +60,11 @@ import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -172,6 +174,11 @@ fun SettingsScreen(
     onOpenSignalPath: () -> Unit = {},
     onOpenRewindDeck: () -> Unit = {},
     onOpenRescueDiagnostics: () -> Unit = {},
+    onOpenCustomization: () -> Unit = {},
+    onOpenFeaturesHub: () -> Unit = {},
+    onOpenDualDeck: () -> Unit = {},
+    eightDActive: Boolean = false,
+    deckBPlaying: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     var sectionName by rememberSaveable { mutableStateOf(SettingsSection.ROOT.name) }
@@ -206,6 +213,11 @@ fun SettingsScreen(
             onOpenSignalPath = onOpenSignalPath,
             onOpenRewindDeck = onOpenRewindDeck,
             onOpenRescueDiagnostics = onOpenRescueDiagnostics,
+            onOpenCustomization = onOpenCustomization,
+            onOpenFeaturesHub = onOpenFeaturesHub,
+            onOpenDualDeck = onOpenDualDeck,
+            eightDActive = eightDActive,
+            deckBPlaying = deckBPlaying,
         )
         SettingsSection.APPEARANCE -> AppearanceSection(
             theme = theme,
@@ -223,6 +235,7 @@ fun SettingsScreen(
             onYoutubeLyricsTranslationChange = onYoutubeLyricsTranslationChange,
             selectedExperience = selectedExperience,
             onOpenExperiencePicker = { showExperiencePicker = true },
+            onOpenCustomization = onOpenCustomization,
             onBack = { sectionName = SettingsSection.ROOT.name },
             modifier = modifier,
         )
@@ -296,6 +309,11 @@ private fun SettingsRoot(
     onOpenSignalPath: () -> Unit = {},
     onOpenRewindDeck: () -> Unit = {},
     onOpenRescueDiagnostics: () -> Unit = {},
+    onOpenCustomization: () -> Unit = {},
+    onOpenFeaturesHub: () -> Unit = {},
+    onOpenDualDeck: () -> Unit = {},
+    eightDActive: Boolean = false,
+    deckBPlaying: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     LazyColumn(modifier, contentPadding = PaddingValues(16.dp, 20.dp, 16.dp, 40.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -348,9 +366,30 @@ private fun SettingsRoot(
             GlassCard(Modifier.fillMaxWidth()) {
                 Column {
                     NavRow(
+                        Icons.Rounded.DashboardCustomize,
+                        "Studio Features Hub",
+                        "Dual-Deck, 8D Audio, Signal Path, Stats, Playlists & More",
+                        onOpenFeaturesHub,
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(0.42f))
+                    NavRow(
+                        Icons.Rounded.Palette,
+                        "Unified Customization",
+                        "UI Shell, Player Shape, Seekbars, Lyrics, Shaders & Colors",
+                        onOpenCustomization,
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(0.42f))
+                    NavRow(
                         Icons.Rounded.Equalizer,
-                        "Equalizer & Tone Pad",
-                        "10-band DSP, reverb, loudness & pitch/speed",
+                        "Dual-Deck DJ Mix",
+                        if (deckBPlaying) "Deck B LIVE - Mix 2 songs with crossfader" else "Mix 2 songs simultaneously with live crossfader",
+                        onOpenDualDeck,
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(0.42f))
+                    NavRow(
+                        Icons.Rounded.Equalizer,
+                        "8D Spatial & Equalizer",
+                        if (eightDActive) "8D Spatial ON - 10-band DSP, reverb & pitch/speed" else "8D Spatial Studio, 10-band DSP, reverb & pitch/speed",
                         onOpenEqualizerAndSignal,
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(0.42f))
@@ -468,6 +507,7 @@ private fun AppearanceSection(
     onYoutubeLyricsTranslationChange: (Boolean) -> Unit = {},
     selectedExperience: AppExperience = AppExperience.LYRUNE,
     onOpenExperiencePicker: () -> Unit = {},
+    onOpenCustomization: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -489,6 +529,41 @@ private fun AppearanceSection(
                 selectedExperience = selectedExperience,
                 onOpenPicker = onOpenExperiencePicker,
             )
+        }
+
+        // ── Unified Customization Studio ───────────────────────────────────────
+        item {
+            GlassCard(Modifier.fillMaxWidth(), onClick = onOpenCustomization) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Palette,
+                        contentDescription = null,
+                        tint = colors.primary,
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Unified Customization Studio",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = "Player shape, seekbar style, lyrics animation, backdrop shader & colors",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant,
+                    )
+                }
+            }
         }
 
         // ── App Launcher Icon & Custom Display Name ─────────────────────────

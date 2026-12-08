@@ -112,16 +112,33 @@ import dev.auralis.studio.ui.components.MiniPlayer
 import dev.auralis.studio.ui.experience.bitchord.BitChordExperienceRoot
 import dev.auralis.studio.ui.experience.cubic.CubicExperienceRoot
 import dev.auralis.studio.ui.experience.lastwave.LastWaveExperienceRoot
+import dev.auralis.studio.core.model.LastWaveLyricsStyle
+import dev.auralis.studio.core.model.PlayerSurfaceMode
+import dev.auralis.studio.core.model.ThemeStyle
+import dev.auralis.studio.ui.experience.shared.BackdropShaderStyle
+import dev.auralis.studio.ui.experience.shared.CrossfaderCurve
+import dev.auralis.studio.ui.experience.shared.DjDeckState
+import dev.auralis.studio.ui.experience.shared.DualDeckMixSheet
+import dev.auralis.studio.ui.experience.shared.DualDeckMixState
 import dev.auralis.studio.ui.experience.shared.EqPresetOption
 import dev.auralis.studio.ui.experience.shared.EqualizerAndSignalDialog
 import dev.auralis.studio.ui.experience.shared.EqualizerControlState
+import dev.auralis.studio.ui.experience.shared.LyricsEditorDialog
+import dev.auralis.studio.ui.experience.shared.LyricsShareCardDialog
 import dev.auralis.studio.ui.experience.shared.RescueDiagnosticsDialog
 import dev.auralis.studio.ui.experience.shared.ReverbPresetOption
 import dev.auralis.studio.ui.experience.shared.RewindStoryDeckDialog
 import dev.auralis.studio.ui.experience.shared.RewindStorySlide as UiRewindStorySlide
+import dev.auralis.studio.ui.experience.shared.SeekbarStyle
 import dev.auralis.studio.ui.experience.shared.SignalPathDialog
 import dev.auralis.studio.ui.experience.shared.SignalPathSnapshot
 import dev.auralis.studio.ui.experience.shared.SignalVerdict
+import dev.auralis.studio.ui.experience.shared.SnakeMiniGameDialog
+import dev.auralis.studio.ui.experience.shared.UnifiedCustomizationSheet
+import dev.auralis.studio.ui.experience.shared.UnifiedCustomizationState
+import dev.auralis.studio.ui.experience.shared.UnifiedFeaturesHubDialog
+import dev.auralis.studio.ui.experience.shared.UnifiedLyricsStyle
+import dev.auralis.studio.ui.experience.shared.UnifiedPlayerShape
 import dev.auralis.studio.ui.screens.AudioLabScreen
 import dev.auralis.studio.ui.screens.HomeScreen
 import dev.auralis.studio.ui.screens.LibraryScreen
@@ -263,7 +280,21 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
     var showLyruneSignalPath by rememberSaveable { mutableStateOf(false) }
     var showLyruneRewindDeck by rememberSaveable { mutableStateOf(false) }
     var showLyruneDiagnostics by rememberSaveable { mutableStateOf(false) }
+    var showLyruneDualDeck by rememberSaveable { mutableStateOf(false) }
+    var showLyruneCustomization by rememberSaveable { mutableStateOf(false) }
+    var showLyruneFeaturesHub by rememberSaveable { mutableStateOf(false) }
+    var showLyruneSnake by rememberSaveable { mutableStateOf(false) }
+    var showLyruneLyricsEditor by rememberSaveable { mutableStateOf(false) }
+    var showLyruneLyricsShare by rememberSaveable { mutableStateOf(false) }
+    var showLyruneSmartPlaylists by rememberSaveable { mutableStateOf(false) }
+    var lyruneCrossfaderCurve by remember { mutableStateOf(CrossfaderCurve.SMOOTH) }
+    var lyruneSyncLocked by rememberSaveable { mutableStateOf(true) }
     var lyruneDiagnosticsBackupJson by remember { mutableStateOf("{}") }
+
+    val experienceUiPrefs by viewModel.experienceUiPrefs.collectAsStateWithLifecycle()
+    val dualDeckRuntime by viewModel.dualDeckState.collectAsStateWithLifecycle()
+    val lyruneDspState by viewModel.audioDspState.collectAsStateWithLifecycle()
+    val lyruneOnlineRecs by viewModel.onlineRecommendations.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         delay(550)
@@ -592,6 +623,11 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                                 },
                                 onOpenRewindDeck = { showLyruneRewindDeck = true },
                                 onOpenRescueDiagnostics = { showLyruneDiagnostics = true },
+                                onOpenCustomization = { showLyruneCustomization = true },
+                                onOpenFeaturesHub = { showLyruneFeaturesHub = true },
+                                onOpenDualDeck = { showLyruneDualDeck = true },
+                                eightDActive = lyruneDspState.eightDEnabled,
+                                deckBPlaying = dualDeckRuntime.deckBPlaying,
                                 modifier = commonModifier,
                             )
                             MainDestination.AUDIO_LAB -> AudioLabScreen(
@@ -680,6 +716,13 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                         onSelectLyricsCandidate = viewModel::selectLyricsCandidate,
                         onRequestLyricsTranslation = viewModel::requestLyricsTranslation,
                         onOpenRecommendations = { recommendationsVisible = true },
+                        experienceUiPrefs   = experienceUiPrefs,
+                        onOpenCustomization = { showLyruneCustomization = true },
+                        onOpenFeaturesHub   = { showLyruneFeaturesHub = true },
+                        onOpenDualDeck      = { showLyruneDualDeck = true },
+                        onOpenEqualizer8D   = { showLyruneEqualizer = true },
+                        eightDActive        = lyruneDspState.eightDEnabled,
+                        deckBPlaying        = dualDeckRuntime.deckBPlaying,
                     )
                     // Audio effects sheet shown over the player
                     if (quickAudioVisible) {
@@ -749,80 +792,339 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                     },
                 )
 
-                if (showLyruneEqualizer) {
-                    val dspState by viewModel.audioDspState.collectAsStateWithLifecycle()
-                    val eqState = remember(dspState, sleepRemaining) {
-                        mapLyruneDspToEqualizerState(dspState, sleepRemaining)
-                    }
-                    EqualizerAndSignalDialog(
-                        state = eqState,
-                        onStateChange = { updated ->
-                            applyLyruneEqualizerState(viewModel, eqState, updated)
-                        },
-                        onOpenSignalPath = {
-                            showLyruneEqualizer = false
-                            viewModel.refreshAudioRoute()
-                            showLyruneSignalPath = true
-                        },
-                        onDismiss = { showLyruneEqualizer = false },
-                    )
-                }
-
-                if (showLyruneSignalPath) {
-                    val dspState by viewModel.audioDspState.collectAsStateWithLifecycle()
-                    val signalStages by viewModel.audioSignalPath.collectAsStateWithLifecycle()
-                    val snapshot = remember(signalStages, dspState, currentTrack) {
-                        buildLyruneSignalPathSnapshot(
-                            dsp = dspState,
-                            track = currentTrack,
-                            stageDetails = signalStages.map { "${it.stageName}: ${it.detail}" },
-                        )
-                    }
-                    SignalPathDialog(
-                        snapshot = snapshot,
-                        onDismiss = { showLyruneSignalPath = false },
-                    )
-                }
-
-                if (showLyruneRewindDeck) {
-                    val rewindSlides by viewModel.rewindSlides.collectAsStateWithLifecycle()
-                    val listeningStats by viewModel.listeningStats.collectAsStateWithLifecycle()
-                    val uiSlides = remember(rewindSlides, listeningStats) {
-                        mapLyruneRewindSlides(rewindSlides, listeningStats)
-                    }
-                    RewindStoryDeckDialog(
-                        slides = uiSlides,
-                        onDismiss = { showLyruneRewindDeck = false },
-                    )
-                }
-
-                if (showLyruneDiagnostics) {
-                    val dspState by viewModel.audioDspState.collectAsStateWithLifecycle()
-                    val signalStages by viewModel.audioSignalPath.collectAsStateWithLifecycle()
-                    val logs = remember(dspState, playback, tracks.size, signalStages) {
-                        buildList {
-                            add("Experience: ${selectedExperience.id} (${selectedExperience.title})")
-                            add("Tracks indexed: ${tracks.size} · Playlists: ${playlists.size} · Downloads: ${downloads.size}")
-                            add("Playback connected: ${playback.connected} · Playing: ${playback.isPlaying} · Queue: ${playback.queue.size}")
-                            add("Audio Route: ${dspState.outputRouteLabel} (${dspState.sampleRateHz} Hz / ${dspState.bitDepth}-bit)")
-                            add("DSP EQ: ${dspState.eqEnabled} (${dspState.eqPresetName}) · Automix: ${dspState.automixEnabled}")
-                            signalStages.forEach { st ->
-                                add("[Signal] ${st.stageName}: ${st.title} — ${st.detail}")
-                            }
-                            playback.error?.let { add("[ERROR] Playback error: $it") }
+            if (showLyruneFeaturesHub) {
+                UnifiedFeaturesHubDialog(
+                    onOpenDualDeck = {
+                        showLyruneFeaturesHub = false
+                        showLyruneDualDeck = true
+                    },
+                    onOpenEqualizerAnd8D = {
+                        showLyruneFeaturesHub = false
+                        showLyruneEqualizer = true
+                    },
+                    onOpenSignalPath = {
+                        showLyruneFeaturesHub = false
+                        viewModel.refreshAudioRoute()
+                        showLyruneSignalPath = true
+                    },
+                    onOpenStatsAndRewind = {
+                        showLyruneFeaturesHub = false
+                        showLyruneRewindDeck = true
+                    },
+                    onOpenSmartPlaylists = {
+                        showLyruneFeaturesHub = false
+                        showLyruneSmartPlaylists = true
+                    },
+                    onOpenPlaylistPortability = {
+                        showLyruneFeaturesHub = false
+                        showLyruneDiagnostics = true
+                    },
+                    onOpenLyricsEditorAndShare = {
+                        showLyruneFeaturesHub = false
+                        if (lyricsState is dev.auralis.studio.core.model.LyricsUiState.Found) {
+                            showLyruneLyricsShare = true
+                        } else {
+                            showLyruneLyricsEditor = true
                         }
-                    }
-                    RescueDiagnosticsDialog(
-                        logs = logs,
-                        backupJson = lyruneDiagnosticsBackupJson,
-                        onDismiss = { showLyruneDiagnostics = false },
+                    },
+                    onOpenSnakeMiniGame = {
+                        showLyruneFeaturesHub = false
+                        showLyruneSnake = true
+                    },
+                    onOpenRescueDiagnostics = {
+                        showLyruneFeaturesHub = false
+                        showLyruneDiagnostics = true
+                    },
+                    onOpenCustomization = {
+                        showLyruneFeaturesHub = false
+                        showLyruneCustomization = true
+                    },
+                    activeExperienceTitle = selectedExperience.title,
+                    eightDActive = lyruneDspState.eightDEnabled,
+                    deckBPlaying = dualDeckRuntime.deckBPlaying,
+                    onDismiss = { showLyruneFeaturesHub = false },
+                )
+            }
+
+            if (showLyruneCustomization) {
+                val customState = remember(experienceUiPrefs, theme, selectedExperience) {
+                    UnifiedCustomizationState(
+                        activeExperienceId = selectedExperience.id,
+                        playerShape = UnifiedPlayerShape.entries.firstOrNull {
+                            it.id == experienceUiPrefs.playerSurfaceMode.name
+                        } ?: UnifiedPlayerShape.STANDARD,
+                        seekbarStyle = SeekbarStyle.entries.firstOrNull {
+                            it.name.equals(experienceUiPrefs.seekbarStyle, ignoreCase = true)
+                        } ?: SeekbarStyle.WavyRolling,
+                        lyricsStyle = UnifiedLyricsStyle.entries.firstOrNull {
+                            it.id == experienceUiPrefs.lyricsStyle.name
+                        } ?: UnifiedLyricsStyle.FLOW,
+                        lyricsFontScale = experienceUiPrefs.lyricsFontScale,
+                        backdropShader = BackdropShaderStyle.entries.firstOrNull {
+                            it.name.equals(experienceUiPrefs.backdropStyle, ignoreCase = true)
+                        } ?: BackdropShaderStyle.ArtworkMesh,
+                        appearanceMode = theme.appearance,
+                        dynamicAlbumArtColors = theme.style == ThemeStyle.DYNAMIC_ART,
+                        accentColorArgb = theme.accentArgb,
+                        cornerStyle = theme.cornerStyle,
                     )
                 }
+                UnifiedCustomizationSheet(
+                    state = customState,
+                    onStateChange = { next ->
+                        val nextShape = PlayerSurfaceMode.entries.firstOrNull { it.name == next.playerShape.id }
+                            ?: PlayerSurfaceMode.STANDARD
+                        if (nextShape != experienceUiPrefs.playerSurfaceMode) {
+                            viewModel.updateUnifiedPlayerSurface(nextShape)
+                        }
+                        if (!next.seekbarStyle.name.equals(experienceUiPrefs.seekbarStyle, ignoreCase = true)) {
+                            viewModel.updateUnifiedSeekbarStyle(next.seekbarStyle.name)
+                        }
+                        val nextLyrics = LastWaveLyricsStyle.entries.firstOrNull { it.name == next.lyricsStyle.id }
+                            ?: LastWaveLyricsStyle.FLOW
+                        if (nextLyrics != experienceUiPrefs.lyricsStyle) {
+                            viewModel.updateUnifiedLyricsStyle(nextLyrics)
+                        }
+                        if (next.lyricsFontScale != experienceUiPrefs.lyricsFontScale) {
+                            viewModel.updateExperienceUiPrefs { it.copy(lyricsFontScale = next.lyricsFontScale) }
+                        }
+                        if (!next.backdropShader.name.equals(experienceUiPrefs.backdropStyle, ignoreCase = true)) {
+                            viewModel.updateUnifiedBackdropStyle(next.backdropShader.name)
+                        }
+                        val currentDynamic = theme.style == ThemeStyle.DYNAMIC_ART
+                        if (next.appearanceMode != theme.appearance ||
+                            next.dynamicAlbumArtColors != currentDynamic ||
+                            next.accentColorArgb != theme.accentArgb ||
+                            next.cornerStyle != theme.cornerStyle
+                        ) {
+                            viewModel.updateThemeSettings {
+                                it.copy(
+                                    appearance = next.appearanceMode,
+                                    style = if (next.dynamicAlbumArtColors) {
+                                        ThemeStyle.DYNAMIC_ART
+                                    } else if (it.style == ThemeStyle.DYNAMIC_ART) {
+                                        ThemeStyle.GLASS
+                                    } else {
+                                        it.style
+                                    },
+                                    accentArgb = next.accentColorArgb,
+                                    cornerStyle = next.cornerStyle,
+                                )
+                            }
+                        }
+                    },
+                    onApplyExperienceRestart = { expId ->
+                        showLyruneCustomization = false
+                        viewModel.switchExperience(AppExperience.fromId(expId), hostActivity, restartImmediately = true)
+                    },
+                    onDismiss = { showLyruneCustomization = false },
+                )
+            }
+
+            if (showLyruneDualDeck) {
+                val deckADuration = dualDeckRuntime.deckADurationMs.coerceAtLeast(1L)
+                val deckBDuration = dualDeckRuntime.deckBDurationMs.coerceAtLeast(1L)
+                val combinedOnline = remember(onlineResults, lyruneOnlineRecs) {
+                    (onlineResults + lyruneOnlineRecs).distinctBy { it.uiKey }
+                }
+                val dualDeckMixState = remember(dualDeckRuntime, currentTrack, lyruneCrossfaderCurve, lyruneSyncLocked) {
+                    DualDeckMixState(
+                        deckA = DjDeckState(
+                            label = "DECK A",
+                            title = dualDeckRuntime.deckATitle.ifBlank { currentTrack?.title ?: "No Track" },
+                            artist = dualDeckRuntime.deckAArtist.ifBlank { currentTrack?.artist ?: "Deck A" },
+                            artworkUri = dualDeckRuntime.deckAArtworkUri ?: currentTrack?.artworkUri,
+                            progress = (dualDeckRuntime.deckAPositionMs.toFloat() / deckADuration.toFloat()).coerceIn(0f, 1f),
+                            isPlaying = dualDeckRuntime.deckAPlaying,
+                            volume = dualDeckRuntime.deckAVolume,
+                            positionMs = dualDeckRuntime.deckAPositionMs,
+                            durationMs = dualDeckRuntime.deckADurationMs,
+                        ),
+                        deckB = DjDeckState(
+                            label = "DECK B",
+                            title = dualDeckRuntime.deckBTitle.ifBlank { "Pick a track for Deck B" },
+                            artist = dualDeckRuntime.deckBArtist.ifBlank { "Tap Select Track" },
+                            artworkUri = dualDeckRuntime.deckBArtworkUri,
+                            progress = (dualDeckRuntime.deckBPositionMs.toFloat() / deckBDuration.toFloat()).coerceIn(0f, 1f),
+                            isPlaying = dualDeckRuntime.deckBPlaying,
+                            volume = dualDeckRuntime.deckBVolume,
+                            positionMs = dualDeckRuntime.deckBPositionMs,
+                            durationMs = dualDeckRuntime.deckBDurationMs,
+                        ),
+                        crossfader = dualDeckRuntime.crossfader,
+                        curve = lyruneCrossfaderCurve,
+                        syncLocked = lyruneSyncLocked,
+                        deckBLoading = dualDeckRuntime.deckBLoading,
+                        deckBError = dualDeckRuntime.deckBError,
+                        deckAVolume = dualDeckRuntime.deckAVolume,
+                        deckBVolume = dualDeckRuntime.deckBVolume,
+                    )
+                }
+                DualDeckMixSheet(
+                    state = dualDeckMixState,
+                    onStateChange = { next ->
+                        lyruneCrossfaderCurve = next.curve
+                        lyruneSyncLocked = next.syncLocked
+                    },
+                    onToggleDeckAPlay = viewModel.playback::playPause,
+                    onToggleDeckBPlay = viewModel::toggleDualDeckBPlay,
+                    availableTracks = tracks,
+                    onlineTracks = combinedOnline,
+                    onSelectDeckBTrack = viewModel::loadDualDeckBTrack,
+                    onSelectDeckBOnlineTrack = viewModel::loadDualDeckBTrack,
+                    onSeekDeckA = { frac -> viewModel.seekTo((frac * deckADuration).toLong()) },
+                    onSeekDeckB = viewModel::seekDualDeckB,
+                    onDeckAVolumeChange = { vol -> viewModel.setDualDeckVolumes(vol, dualDeckRuntime.deckBVolume) },
+                    onDeckBVolumeChange = { vol -> viewModel.setDualDeckVolumes(dualDeckRuntime.deckAVolume, vol) },
+                    onCrossfaderChange = viewModel::setDualDeckCrossfader,
+                    onStopDeckB = viewModel::stopDualDeckB,
+                    onDismiss = { showLyruneDualDeck = false },
+                )
+            }
+
+            if (showLyruneEqualizer) {
+                val eqState = remember(lyruneDspState, sleepRemaining) {
+                    mapLyruneDspToEqualizerState(lyruneDspState, sleepRemaining)
+                }
+                EqualizerAndSignalDialog(
+                    state = eqState,
+                    onStateChange = { updated ->
+                        applyLyruneEqualizerState(viewModel, eqState, updated)
+                    },
+                    onOpenSignalPath = {
+                        showLyruneEqualizer = false
+                        viewModel.refreshAudioRoute()
+                        showLyruneSignalPath = true
+                    },
+                    onOpenDualDeck = {
+                        showLyruneEqualizer = false
+                        showLyruneDualDeck = true
+                    },
+                    onDismiss = { showLyruneEqualizer = false },
+                )
+            }
+
+            if (showLyruneSignalPath) {
+                val signalStages by viewModel.audioSignalPath.collectAsStateWithLifecycle()
+                val snapshot = remember(signalStages, lyruneDspState, currentTrack) {
+                    buildLyruneSignalPathSnapshot(
+                        dsp = lyruneDspState,
+                        track = currentTrack,
+                        stageDetails = signalStages.map { "${it.stageName}: ${it.detail}" },
+                    )
+                }
+                SignalPathDialog(
+                    snapshot = snapshot,
+                    onDismiss = { showLyruneSignalPath = false },
+                )
+            }
+
+            if (showLyruneRewindDeck) {
+                val rewindSlides by viewModel.rewindSlides.collectAsStateWithLifecycle()
+                val listeningStats by viewModel.listeningStats.collectAsStateWithLifecycle()
+                val uiSlides = remember(rewindSlides, listeningStats) {
+                    mapLyruneRewindSlides(rewindSlides, listeningStats)
+                }
+                RewindStoryDeckDialog(
+                    slides = uiSlides,
+                    onDismiss = { showLyruneRewindDeck = false },
+                )
+            }
+
+            if (showLyruneSmartPlaylists) {
+                val presets by viewModel.smartPlaylistPresets.collectAsStateWithLifecycle()
+                androidx.compose.material3.AlertDialog(
+                    onDismissRequest = { showLyruneSmartPlaylists = false },
+                    title = { Text("Smart Playlists") },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            if (presets.isEmpty()) {
+                                Text("Play more tracks to unlock smart mixes.")
+                            } else {
+                                presets.forEach { preset ->
+                                    GlassCard(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        onClick = {
+                                            viewModel.generateAndPlaySmartPlaylist(preset)
+                                            showLyruneSmartPlaylists = false
+                                        },
+                                    ) {
+                                        Column(Modifier.padding(12.dp)) {
+                                            Text(preset.title, style = MaterialTheme.typography.titleSmall)
+                                            Text(
+                                                "${preset.trackCount} tracks - ${preset.subtitle}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        androidx.compose.material3.TextButton(onClick = { showLyruneSmartPlaylists = false }) {
+                            Text(stringResource(R.string.close))
+                        }
+                    },
+                )
+            }
+
+            if (showLyruneLyricsShare && lyricsState is dev.auralis.studio.core.model.LyricsUiState.Found) {
+                val foundLyrics = (lyricsState as dev.auralis.studio.core.model.LyricsUiState.Found).lyrics
+                LyricsShareCardDialog(
+                    trackTitle = currentTrack?.title ?: "Untitled",
+                    artist = currentTrack?.artist ?: "Unknown Artist",
+                    artworkUri = currentTrack?.artworkUri,
+                    lines = foundLyrics.lines,
+                    initialSelectedIndex = foundLyrics.activeIndex(playback.positionMs).coerceAtLeast(0),
+                    onDismiss = { showLyruneLyricsShare = false },
+                )
+            }
+
+            if (showLyruneLyricsEditor) {
+                val initialLines = (lyricsState as? dev.auralis.studio.core.model.LyricsUiState.Found)?.lyrics?.lines ?: emptyList()
+                LyricsEditorDialog(
+                    trackTitle = currentTrack?.title ?: "Track Lyrics",
+                    initialLines = initialLines,
+                    onSave = { edited ->
+                        viewModel.editLyricsLines(edited)
+                        showLyruneLyricsEditor = false
+                    },
+                    onDismiss = { showLyruneLyricsEditor = false },
+                )
+            }
+
+            if (showLyruneSnake) {
+                SnakeMiniGameDialog(onDismiss = { showLyruneSnake = false })
+            }
+
+            if (showLyruneDiagnostics) {
+                val signalStages by viewModel.audioSignalPath.collectAsStateWithLifecycle()
+                val logs = remember(lyruneDspState, playback, tracks.size, signalStages) {
+                    buildList {
+                        add("Experience: ${selectedExperience.id} (${selectedExperience.title})")
+                        add("Tracks indexed: ${tracks.size} · Playlists: ${playlists.size} · Downloads: ${downloads.size}")
+                        add("Playback connected: ${playback.connected} · Playing: ${playback.isPlaying} · Queue: ${playback.queue.size}")
+                        add("Audio Route: ${lyruneDspState.outputRouteLabel} (${lyruneDspState.sampleRateHz} Hz / ${lyruneDspState.bitDepth}-bit)")
+                        add("DSP EQ: ${lyruneDspState.eqEnabled} (${lyruneDspState.eqPresetName}) · 8D: ${lyruneDspState.eightDEnabled} · Automix: ${lyruneDspState.automixEnabled}")
+                        signalStages.forEach { st ->
+                            add("[Signal] ${st.stageName}: ${st.title} — ${st.detail}")
+                        }
+                        playback.error?.let { add("[ERROR] Playback error: $it") }
+                    }
+                }
+                RescueDiagnosticsDialog(
+                    logs = logs,
+                    backupJson = lyruneDiagnosticsBackupJson,
+                    onDismiss = { showLyruneDiagnostics = false },
+                )
             }
         }
     }
             }
         }
+    }
 
         if (!currentShellPrefs.hasCompletedOnboarding && !audioPermissionGranted && folders.isEmpty() && !welcomeDismissed) {
             AuralisTheme(theme, artworkPalette) {
@@ -1075,6 +1377,10 @@ private fun mapLyruneDspToEqualizerState(
         skipSilence = dsp.skipSilenceEnabled,
         sleepTimerMinutes = sleepRemainingMs?.let { ((it / 60_000L) + 1).toInt() },
         sleepAfterCurrentTrack = dsp.sleepAfterCurrentTrack,
+        eightDEnabled = dsp.eightDEnabled,
+        eightDSpeedHz = dsp.eightDSpeed.coerceIn(0.05f, 0.80f),
+        eightDDepth = dsp.eightDDepth.coerceIn(0f, 1f),
+        eightDRoomWarmth = dsp.eightDRoomWarmth.coerceIn(0f, 1f),
     )
 }
 
@@ -1114,6 +1420,18 @@ private fun applyLyruneEqualizerState(
     }
     if (prev.skipSilence != next.skipSilence) {
         viewModel.updateDspSkipSilence(next.skipSilence)
+    }
+    if (prev.eightDEnabled != next.eightDEnabled) {
+        viewModel.updateDspEightDEnabled(next.eightDEnabled)
+    }
+    if (prev.eightDSpeedHz != next.eightDSpeedHz) {
+        viewModel.updateDspEightDSpeed(next.eightDSpeedHz)
+    }
+    if (prev.eightDDepth != next.eightDDepth) {
+        viewModel.updateDspEightDDepth(next.eightDDepth)
+    }
+    if (prev.eightDRoomWarmth != next.eightDRoomWarmth) {
+        viewModel.updateDspEightDRoomWarmth(next.eightDRoomWarmth)
     }
     if (prev.sleepAfterCurrentTrack != next.sleepAfterCurrentTrack && next.sleepAfterCurrentTrack) {
         viewModel.startSleepTimerEndOfTrack()
