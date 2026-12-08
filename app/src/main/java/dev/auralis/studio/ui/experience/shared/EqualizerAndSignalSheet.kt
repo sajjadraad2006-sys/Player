@@ -29,6 +29,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,22 +40,30 @@ import androidx.compose.material.icons.rounded.Album
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Sensors
 import androidx.compose.material.icons.rounded.Speaker
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -95,6 +105,8 @@ import androidx.compose.ui.unit.toSize
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import dev.auralis.studio.core.model.Track
+import dev.auralis.studio.online.UnifiedTrack
 import java.util.Locale
 import kotlin.math.PI
 import kotlin.math.abs
@@ -159,6 +171,10 @@ data class EqualizerControlState(
     val skipSilence: Boolean = false,
     val sleepTimerMinutes: Int? = null,
     val sleepAfterCurrentTrack: Boolean = false,
+    val eightDEnabled: Boolean = false,
+    val eightDSpeedHz: Float = 0.18f, // 0.05f..0.80f
+    val eightDDepth: Float = 0.75f, // 0f..1f
+    val eightDRoomWarmth: Float = 0.45f, // 0f..1f
 )
 
 enum class SignalVerdict(val label: String, val subtitle: String) {
@@ -207,15 +223,22 @@ data class DjDeckState(
     val lowGain: Float = 0.5f, // 0f..1f (0.5 = 0dB)
     val midGain: Float = 0.5f,
     val highGain: Float = 0.5f,
+    val volume: Float = 1.0f, // 0f..1f
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
 )
 
 @Immutable
 data class DualDeckMixState(
     val deckA: DjDeckState = DjDeckState(label = "DECK A", title = "Midnight Signal", artist = "Auralis", bpm = 124f, progress = 0.72f, isPlaying = true),
-    val deckB: DjDeckState = DjDeckState(label = "DECK B", title = "Neon Horizon", artist = "Studio Mix", bpm = 124f, progress = 0.18f, isPlaying = true),
+    val deckB: DjDeckState = DjDeckState(label = "DECK B", title = "Neon Horizon", artist = "Studio Mix", bpm = 124f, progress = 0.18f, isPlaying = false),
     val crossfader: Float = 0.5f, // 0f = Full A, 1f = Full B
     val curve: CrossfaderCurve = CrossfaderCurve.SMOOTH,
     val syncLocked: Boolean = true,
+    val deckBLoading: Boolean = false,
+    val deckBError: String? = null,
+    val deckAVolume: Float = 1.0f,
+    val deckBVolume: Float = 1.0f,
 )
 
 // ── 1. Equalizer, Tone Pad & DSP Sheet ────────────────────────────────────────
@@ -899,6 +922,12 @@ private fun DspAndPlaybackSection(
     onStateChange: (EqualizerControlState) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        // 8D Spatial Studio
+        EightDSpatialStudioCard(
+            state = state,
+            onStateChange = onStateChange,
+        )
+
         // Bass Boost, Loudness, Balance
         Surface(
             shape = RoundedCornerShape(20.dp),
@@ -1055,6 +1084,134 @@ private fun DspAndPlaybackSection(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun EightDSpatialStudioCard(
+    state: EqualizerControlState,
+    onStateChange: (EqualizerControlState) -> Unit,
+) {
+    val speedZone = when {
+        state.eightDSpeedHz < 0.16f -> "Slow"
+        state.eightDSpeedHz <= 0.40f -> "Hypnotic"
+        else -> "Fast"
+    }
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(
+                width = 1.dp,
+                color = if (state.eightDEnabled) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
+                },
+                shape = RoundedCornerShape(20.dp),
+            ),
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            Icons.Rounded.Headphones,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text(
+                            text = "8D Spatial Studio",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = "Binaural ITD + Mono Bass Anchor",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+                Switch(
+                    checked = state.eightDEnabled,
+                    onCheckedChange = { onStateChange(state.copy(eightDEnabled = it)) },
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                ) {
+                    Text(
+                        text = "Binaural ITD + Mono Bass Anchor",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                ) {
+                    Text(
+                        text = speedZone,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                    )
+                }
+            }
+
+            LabeledSliderRow(
+                title = "Rotation Speed",
+                valueLabel = String.format(Locale.US, "%.2f Hz · %s", state.eightDSpeedHz, speedZone),
+                value = state.eightDSpeedHz.coerceIn(0.05f, 0.80f),
+                valueRange = 0.05f..0.80f,
+                enabled = state.eightDEnabled,
+                onValueChange = {
+                    val snapped = ((it * 100f).roundToInt() / 100f).coerceIn(0.05f, 0.80f)
+                    onStateChange(state.copy(eightDSpeedHz = snapped))
+                },
+            )
+            LabeledSliderRow(
+                title = "Spatial Depth",
+                valueLabel = "${(state.eightDDepth.coerceIn(0f, 1f) * 100).roundToInt()}%",
+                value = state.eightDDepth.coerceIn(0f, 1f),
+                valueRange = 0f..1f,
+                enabled = state.eightDEnabled,
+                onValueChange = { onStateChange(state.copy(eightDDepth = it.coerceIn(0f, 1f))) },
+            )
+            LabeledSliderRow(
+                title = "Room Warmth",
+                valueLabel = "${(state.eightDRoomWarmth.coerceIn(0f, 1f) * 100).roundToInt()}%",
+                value = state.eightDRoomWarmth.coerceIn(0f, 1f),
+                valueRange = 0f..1f,
+                enabled = state.eightDEnabled,
+                onValueChange = { onStateChange(state.copy(eightDRoomWarmth = it.coerceIn(0f, 1f))) },
+            )
         }
     }
 }
@@ -1329,8 +1486,20 @@ fun DualDeckMixSheet(
     onStateChange: (DualDeckMixState) -> Unit,
     onToggleDeckAPlay: (() -> Unit)? = null,
     onToggleDeckBPlay: (() -> Unit)? = null,
+    availableTracks: List<Track> = emptyList(),
+    onlineTracks: List<UnifiedTrack> = emptyList(),
+    onSelectDeckBTrack: ((Track) -> Unit)? = null,
+    onSelectDeckBOnlineTrack: ((UnifiedTrack) -> Unit)? = null,
+    onSeekDeckA: ((Float) -> Unit)? = null,
+    onSeekDeckB: ((Float) -> Unit)? = null,
+    onDeckAVolumeChange: ((Float) -> Unit)? = null,
+    onDeckBVolumeChange: ((Float) -> Unit)? = null,
+    onCrossfaderChange: ((Float) -> Unit)? = null,
+    onStopDeckB: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
+    var showDeckBPicker by remember { mutableStateOf(false) }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
@@ -1338,7 +1507,7 @@ fun DualDeckMixSheet(
         Surface(
             modifier = Modifier
                 .fillMaxWidth(0.95f)
-                .heightIn(max = 760.dp),
+                .heightIn(max = 780.dp),
             shape = RoundedCornerShape(28.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 8.dp,
@@ -1387,6 +1556,131 @@ fun DualDeckMixSheet(
                         .height(104.dp),
                 )
 
+                Spacer(Modifier.height(12.dp))
+
+                // Deck B Loader & Status Bar
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        onClick = { showDeckBPicker = !showDeckBPicker },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFEC4899),
+                            contentColor = Color.White,
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Icon(Icons.Rounded.LibraryMusic, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = if (showDeckBPicker) "Hide Deck B Picker" else "Load Track into Deck B",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (onStopDeckB != null) {
+                        OutlinedButton(
+                            onClick = {
+                                onStopDeckB()
+                                onStateChange(
+                                    state.copy(
+                                        deckB = state.deckB.copy(isPlaying = false, progress = 0f, positionMs = 0L),
+                                    ),
+                                )
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                        ) {
+                            Icon(Icons.Rounded.Stop, contentDescription = "Stop Deck B", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+
+                if (state.deckBLoading) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = Color(0xFFEC4899).copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = Color(0xFFEC4899),
+                            )
+                            Text(
+                                text = "Resolving and buffering Deck B stream...",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+
+                if (!state.deckBError.isNullOrBlank()) {
+                    Spacer(Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = state.deckBError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+
+                AnimatedVisibility(visible = showDeckBPicker) {
+                    Column {
+                        Spacer(Modifier.height(10.dp))
+                        DeckBTrackPickerPanel(
+                            availableTracks = availableTracks,
+                            onlineTracks = onlineTracks,
+                            onSelectLocal = { track ->
+                                onSelectDeckBTrack?.invoke(track)
+                                onStateChange(
+                                    state.copy(
+                                        deckB = state.deckB.copy(
+                                            title = track.title,
+                                            artist = track.artist,
+                                            artworkUri = track.artworkUri,
+                                            durationMs = track.durationMs,
+                                        ),
+                                        deckBError = null,
+                                    ),
+                                )
+                                showDeckBPicker = false
+                            },
+                            onSelectOnline = { track ->
+                                onSelectDeckBOnlineTrack?.invoke(track)
+                                onStateChange(
+                                    state.copy(
+                                        deckB = state.deckB.copy(
+                                            title = track.title,
+                                            artist = track.artist,
+                                            artworkUri = track.artworkUrl.ifBlank { null },
+                                            durationMs = track.durationMs,
+                                        ),
+                                        deckBError = null,
+                                    ),
+                                )
+                                showDeckBPicker = false
+                            },
+                        )
+                    }
+                }
+
                 Spacer(Modifier.height(14.dp))
 
                 // Deck A & Deck B Panels
@@ -1396,10 +1690,19 @@ fun DualDeckMixSheet(
                 ) {
                     DeckChannelCard(
                         deck = state.deckA,
+                        volume = state.deckAVolume,
                         accent = Color(0xFF38BDF8),
                         onTogglePlay = {
                             onToggleDeckAPlay?.invoke()
                             onStateChange(state.copy(deckA = state.deckA.copy(isPlaying = !state.deckA.isPlaying)))
+                        },
+                        onSeek = { frac ->
+                            onSeekDeckA?.invoke(frac)
+                            onStateChange(state.copy(deckA = state.deckA.copy(progress = frac)))
+                        },
+                        onVolumeChange = { vol ->
+                            onDeckAVolumeChange?.invoke(vol)
+                            onStateChange(state.copy(deckAVolume = vol, deckA = state.deckA.copy(volume = vol)))
                         },
                         onLowChange = { onStateChange(state.copy(deckA = state.deckA.copy(lowGain = it))) },
                         onMidChange = { onStateChange(state.copy(deckA = state.deckA.copy(midGain = it))) },
@@ -1408,10 +1711,19 @@ fun DualDeckMixSheet(
                     )
                     DeckChannelCard(
                         deck = state.deckB,
+                        volume = state.deckBVolume,
                         accent = Color(0xFFEC4899),
                         onTogglePlay = {
                             onToggleDeckBPlay?.invoke()
                             onStateChange(state.copy(deckB = state.deckB.copy(isPlaying = !state.deckB.isPlaying)))
+                        },
+                        onSeek = { frac ->
+                            onSeekDeckB?.invoke(frac)
+                            onStateChange(state.copy(deckB = state.deckB.copy(progress = frac)))
+                        },
+                        onVolumeChange = { vol ->
+                            onDeckBVolumeChange?.invoke(vol)
+                            onStateChange(state.copy(deckBVolume = vol, deckB = state.deckB.copy(volume = vol)))
                         },
                         onLowChange = { onStateChange(state.copy(deckB = state.deckB.copy(lowGain = it))) },
                         onMidChange = { onStateChange(state.copy(deckB = state.deckB.copy(midGain = it))) },
@@ -1444,7 +1756,10 @@ fun DualDeckMixSheet(
                         }
                         DjCrossfaderSlider(
                             value = state.crossfader,
-                            onValueChange = { onStateChange(state.copy(crossfader = it)) },
+                            onValueChange = { value ->
+                                onCrossfaderChange?.invoke(value)
+                                onStateChange(state.copy(crossfader = value))
+                            },
                             colorA = Color(0xFF38BDF8),
                             colorB = Color(0xFFEC4899),
                             modifier = Modifier
@@ -1467,6 +1782,165 @@ fun DualDeckMixSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun DeckBTrackPickerPanel(
+    availableTracks: List<Track>,
+    onlineTracks: List<UnifiedTrack>,
+    onSelectLocal: (Track) -> Unit,
+    onSelectOnline: (UnifiedTrack) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    var selectedSourceTab by remember { mutableIntStateOf(if (availableTracks.isNotEmpty()) 0 else 1) }
+
+    val filteredLocal = remember(availableTracks, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) availableTracks.take(40)
+        else availableTracks.filter {
+            it.title.lowercase().contains(q) || it.artist.lowercase().contains(q)
+        }.take(40)
+    }
+    val filteredOnline = remember(onlineTracks, query) {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) onlineTracks.take(40)
+        else onlineTracks.filter {
+            it.title.lowercase().contains(q) || it.artist.lowercase().contains(q)
+        }.take(40)
+    }
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier
+            .fillMaxWidth()
+            .border(1.dp, Color(0xFFEC4899).copy(alpha = 0.35f), RoundedCornerShape(20.dp)),
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                placeholder = { Text("Search tracks for Deck B...") },
+                singleLine = true,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = selectedSourceTab == 0,
+                    onClick = { selectedSourceTab = 0 },
+                    leadingIcon = { Icon(Icons.Rounded.LibraryMusic, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Local (${availableTracks.size})") },
+                )
+                FilterChip(
+                    selected = selectedSourceTab == 1,
+                    onClick = { selectedSourceTab = 1 },
+                    leadingIcon = { Icon(Icons.Rounded.Public, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                    label = { Text("Online (${onlineTracks.size})") },
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 96.dp, max = 210.dp),
+            ) {
+                if (selectedSourceTab == 0) {
+                    if (filteredLocal.isEmpty()) {
+                        Text(
+                            text = "No matching local tracks",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(filteredLocal, key = { "local_${it.id}_${it.uri}" }) { track ->
+                                DeckPickerTrackRow(
+                                    title = track.title,
+                                    subtitle = track.artist.ifBlank { "Unknown Artist" },
+                                    artworkUri = track.artworkUri,
+                                    durationLabel = formatDeckTimeMs(track.durationMs),
+                                    onClick = { onSelectLocal(track) },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    if (filteredOnline.isEmpty()) {
+                        Text(
+                            text = "No matching online tracks",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.Center),
+                        )
+                    } else {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(filteredOnline, key = { "online_${it.stableSessionId}" }) { track ->
+                                DeckPickerTrackRow(
+                                    title = track.title,
+                                    subtitle = track.artist.ifBlank { "Online Stream" },
+                                    artworkUri = track.artworkUrl.ifBlank { null },
+                                    durationLabel = formatDeckTimeMs(track.durationMs),
+                                    onClick = { onSelectOnline(track) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeckPickerTrackRow(
+    title: String,
+    subtitle: String,
+    artworkUri: String?,
+    durationLabel: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color(0xFFEC4899).copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (!artworkUri.isNullOrBlank()) {
+                AsyncImage(
+                    model = artworkUri,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            } else {
+                Icon(Icons.Rounded.Album, contentDescription = null, tint = Color(0xFFEC4899), modifier = Modifier.size(18.dp))
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        if (durationLabel != "0:00") {
+            Text(
+                text = durationLabel,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = FontFamily.Monospace,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }
@@ -1534,8 +2008,11 @@ private fun DualDeckWaveformVisualizer(
 @Composable
 private fun DeckChannelCard(
     deck: DjDeckState,
+    volume: Float,
     accent: Color,
     onTogglePlay: () -> Unit,
+    onSeek: (Float) -> Unit,
+    onVolumeChange: (Float) -> Unit,
     onLowChange: (Float) -> Unit,
     onMidChange: (Float) -> Unit,
     onHighChange: (Float) -> Unit,
@@ -1579,7 +2056,11 @@ private fun DeckChannelCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = String.format(Locale.US, "%.1f BPM", deck.bpm),
+                    text = if (deck.durationMs > 0L) {
+                        "${formatDeckTimeMs(deck.positionMs)} / ${formatDeckTimeMs(deck.durationMs)}"
+                    } else {
+                        String.format(Locale.US, "%.1f BPM", deck.bpm)
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1593,6 +2074,19 @@ private fun DeckChannelCard(
                     Icon(if (deck.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, null, modifier = Modifier.size(16.dp))
                 }
             }
+
+            // Interactive Seekbar
+            Slider(
+                value = deck.progress.coerceIn(0f, 1f),
+                onValueChange = onSeek,
+                colors = SliderDefaults.colors(thumbColor = accent, activeTrackColor = accent),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(24.dp),
+            )
+
+            // Deck Volume
+            DeckEqSlider("VOL", volume, accent, onVolumeChange)
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
@@ -1702,4 +2196,11 @@ private fun synthesizeTonePadBands(
 private fun formatSampleRateKHz(rateHz: Int): String {
     val khz = rateHz / 1000.0
     return if (khz % 1.0 == 0.0) "${khz.toInt()} kHz" else String.format(Locale.US, "%.1f kHz", khz)
+}
+
+private fun formatDeckTimeMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val mins = totalSec / 60L
+    val secs = totalSec % 60L
+    return String.format(Locale.US, "%d:%02d", mins, secs)
 }
