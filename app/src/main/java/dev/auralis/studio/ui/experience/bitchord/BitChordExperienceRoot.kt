@@ -78,12 +78,15 @@ import dev.auralis.studio.core.database.DownloadStatus
 import dev.auralis.studio.core.database.PlaylistEntity
 import dev.auralis.studio.core.model.AppExperience
 import dev.auralis.studio.core.model.AudioDspState
+import dev.auralis.studio.core.model.LastWaveLyricsStyle
 import dev.auralis.studio.core.model.MoodGenreCard
 import dev.auralis.studio.core.model.PitchMath
+import dev.auralis.studio.core.model.PlayerSurfaceMode
 import dev.auralis.studio.core.model.SmartPlaylistPreset
 import dev.auralis.studio.core.model.Track
 import dev.auralis.studio.online.CanonicalRecording
 import dev.auralis.studio.ui.MainViewModel
+import dev.auralis.studio.ui.experience.shared.BackdropShaderStyle
 import dev.auralis.studio.ui.experience.shared.DjDeckState
 import dev.auralis.studio.ui.experience.shared.DualDeckMixSheet
 import dev.auralis.studio.ui.experience.shared.DualDeckMixState
@@ -94,10 +97,16 @@ import dev.auralis.studio.ui.experience.shared.ExperiencePickerSheet
 import dev.auralis.studio.ui.experience.shared.RescueDiagnosticsDialog
 import dev.auralis.studio.ui.experience.shared.ReverbPresetOption
 import dev.auralis.studio.ui.experience.shared.RewindStoryDeckDialog
+import dev.auralis.studio.ui.experience.shared.SeekbarStyle
 import dev.auralis.studio.ui.experience.shared.SignalPathDialog
 import dev.auralis.studio.ui.experience.shared.SignalPathSnapshot
 import dev.auralis.studio.ui.experience.shared.SignalVerdict
 import dev.auralis.studio.ui.experience.shared.SnakeMiniGameDialog
+import dev.auralis.studio.ui.experience.shared.UnifiedCustomizationSheet
+import dev.auralis.studio.ui.experience.shared.UnifiedCustomizationState
+import dev.auralis.studio.ui.experience.shared.UnifiedFeaturesHubDialog
+import dev.auralis.studio.ui.experience.shared.UnifiedLyricsStyle
+import dev.auralis.studio.ui.experience.shared.UnifiedPlayerShape
 import dev.auralis.studio.ui.experience.shared.rememberArtworkVisualPalette
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -145,6 +154,7 @@ fun BitChordExperienceRoot(
 
     val offlineRecs by viewModel.offlineRecommendations.collectAsStateWithLifecycle()
     val onlineRecs by viewModel.onlineRecommendations.collectAsStateWithLifecycle()
+    val isLoadingRecommendations by viewModel.isLoadingRecommendations.collectAsStateWithLifecycle()
     val smartPlaylists by viewModel.smartPlaylistPresets.collectAsStateWithLifecycle()
     val listeningStats by viewModel.listeningStats.collectAsStateWithLifecycle()
     val rewindSlides by viewModel.rewindSlides.collectAsStateWithLifecycle()
@@ -181,29 +191,44 @@ fun BitChordExperienceRoot(
     var showPortabilityDialog by remember { mutableStateOf(false) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
     var showSnakeGame by remember { mutableStateOf(false) }
+    var showCustomization by remember { mutableStateOf(false) }
+    var showFeaturesHub by remember { mutableStateOf(false) }
     var playlistTargetTrack by remember { mutableStateOf<Track?>(null) }
     var diagnosticsBackupJson by remember { mutableStateOf("") }
 
-    var dualDeckState by remember { mutableStateOf(DualDeckMixState()) }
-    LaunchedEffect(currentTrack?.uri, playbackState.isPlaying, playbackState.positionMs, onlineUpNextQueue) {
-        val active = currentTrack
-        val nextOnline = onlineUpNextQueue.firstOrNull()
-        val nextQueueMeta = playbackState.queue.getOrNull(playbackState.currentIndex + 1)?.mediaMetadata
-        val dur = playbackState.durationMs.coerceAtLeast(1L)
-        dualDeckState = dualDeckState.copy(
-            deckA = dualDeckState.deckA.copy(
-                title = active?.title ?: "No Track Loaded",
-                artist = active?.artist.orEmpty(),
-                artworkUri = active?.artworkUri,
-                progress = (playbackState.positionMs.toFloat() / dur.toFloat()).coerceIn(0f, 1f),
-                isPlaying = playbackState.isPlaying,
+    val runtimeDualDeck by viewModel.dualDeckState.collectAsStateWithLifecycle()
+    val dualDeckMixState = remember(runtimeDualDeck, dspState.automixEnabled) {
+        val deckADur = runtimeDualDeck.deckADurationMs.coerceAtLeast(1L)
+        val deckBDur = runtimeDualDeck.deckBDurationMs.coerceAtLeast(1L)
+        DualDeckMixState(
+            deckA = DjDeckState(
+                label = "DECK A",
+                title = runtimeDualDeck.deckATitle.ifBlank { "No Track Loaded" },
+                artist = runtimeDualDeck.deckAArtist,
+                artworkUri = runtimeDualDeck.deckAArtworkUri,
+                progress = (runtimeDualDeck.deckAPositionMs.toFloat() / deckADur.toFloat()).coerceIn(0f, 1f),
+                isPlaying = runtimeDualDeck.deckAPlaying,
+                volume = runtimeDualDeck.deckAVolume,
+                positionMs = runtimeDualDeck.deckAPositionMs,
+                durationMs = runtimeDualDeck.deckADurationMs,
             ),
-            deckB = dualDeckState.deckB.copy(
-                title = nextOnline?.title ?: nextQueueMeta?.title?.toString() ?: "AutoMix Cue",
-                artist = nextOnline?.artist ?: nextQueueMeta?.artist?.toString().orEmpty(),
-                artworkUri = nextOnline?.artworkUrl?.takeIf { it.isNotBlank() }
-                    ?: nextQueueMeta?.artworkUri?.toString(),
+            deckB = DjDeckState(
+                label = "DECK B",
+                title = runtimeDualDeck.deckBTitle.ifBlank { "Tap to Load Deck B" },
+                artist = runtimeDualDeck.deckBArtist,
+                artworkUri = runtimeDualDeck.deckBArtworkUri,
+                progress = (runtimeDualDeck.deckBPositionMs.toFloat() / deckBDur.toFloat()).coerceIn(0f, 1f),
+                isPlaying = runtimeDualDeck.deckBPlaying,
+                volume = runtimeDualDeck.deckBVolume,
+                positionMs = runtimeDualDeck.deckBPositionMs,
+                durationMs = runtimeDualDeck.deckBDurationMs,
             ),
+            crossfader = runtimeDualDeck.crossfader,
+            syncLocked = dspState.automixEnabled,
+            deckBLoading = runtimeDualDeck.deckBLoading,
+            deckBError = runtimeDualDeck.deckBError,
+            deckAVolume = runtimeDualDeck.deckAVolume,
+            deckBVolume = runtimeDualDeck.deckBVolume,
         )
     }
 
@@ -253,7 +278,12 @@ fun BitChordExperienceRoot(
         }
     }
 
-    BitChordTheme(appearanceMode = themeSettings.appearance) {
+    BitChordTheme(
+        appearanceMode = themeSettings.appearance,
+        dynamicColorsEnabled = themeSettings.backgroundArtwork,
+        dynamicPalette = if (currentTrack != null) activeArtworkPalette else null,
+        customAccentArgb = themeSettings.accentArgb,
+    ) {
         val colors = LocalBitChordColors.current
         val bottomContentPadding = if (currentTrack != null) 168.dp else 104.dp
 
@@ -295,6 +325,7 @@ fun BitChordExperienceRoot(
                                 moodCards = viewModel.moodGenreCards,
                                 offlineRecommendations = offlineRecs,
                                 onlineRecommendations = onlineRecs,
+                                isLoadingRecommendations = isLoadingRecommendations,
                                 activeTrackUri = currentTrack?.uri,
                                 isPlaying = playbackState.isPlaying,
                                 downloadedCount = downloadedUris.size,
@@ -302,6 +333,7 @@ fun BitChordExperienceRoot(
                                 bottomPadding = bottomContentPadding,
                                 onPlayTrack = { track, queue -> viewModel.playback.play(track, queue) },
                                 onPlayOnlineTrack = { rec -> viewModel.playOnlineTrack(rec) },
+                                onRefreshOnlineRecommendations = { viewModel.refreshOnlineRecommendations() },
                                 onPlaySmartPlaylist = { preset -> viewModel.generateAndPlaySmartPlaylist(preset) },
                                 onQuickMix = {
                                     val pool = offlineRecs.ifEmpty { tracks }
@@ -344,6 +376,7 @@ fun BitChordExperienceRoot(
                                 smartPlaylists = smartPlaylists,
                                 tracks = tracks,
                                 onlineRecommendations = onlineRecs,
+                                isLoadingRecommendations = isLoadingRecommendations,
                                 statsSummary = listeningStats,
                                 listState = exploreListState,
                                 bottomPadding = bottomContentPadding,
@@ -354,6 +387,7 @@ fun BitChordExperienceRoot(
                                 onPlaySmartPlaylist = { preset -> viewModel.generateAndPlaySmartPlaylist(preset) },
                                 onPlayTrack = { track, queue -> viewModel.playback.play(track, queue) },
                                 onPlayOnlineTrack = { rec -> viewModel.playOnlineTrack(rec) },
+                                onRefreshOnlineRecommendations = { viewModel.refreshOnlineRecommendations() },
                             )
                         }
 
@@ -483,6 +517,7 @@ fun BitChordExperienceRoot(
                 onOpenReplay = { showRewindDeck = true },
                 onOpenSettings = { showSettings = true },
                 onOpenExperiencePicker = { showExperiencePicker = true },
+                onOpenFeaturesHub = { showFeaturesHub = true },
                 topPalette = if (currentTrack != null) activeArtworkPalette else null,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
@@ -540,6 +575,11 @@ fun BitChordExperienceRoot(
                         sleepTimerRemainingMs = sleepRemainingMs,
                         artworkMeshEnabled = uiPrefs.bitchordArtworkMesh,
                         lyricsFontScale = uiPrefs.lyricsFontScale,
+                        playerSurfaceMode = uiPrefs.playerSurfaceMode,
+                        seekbarStyleName = uiPrefs.seekbarStyle,
+                        backdropStyleName = uiPrefs.backdropStyle,
+                        lyricsStyle = uiPrefs.lyricsStyle,
+                        accentColor = colors.accentRed,
                         isFavorite = playingTrack.uri in favorites,
                         videoComments = videoComments,
                         isLoadingComments = isLoadingComments,
@@ -564,6 +604,7 @@ fun BitChordExperienceRoot(
                             showSignalPath = true
                         },
                         onOpenDualDeck = { showDualDeck = true },
+                        onOpenCustomization = { showCustomization = true },
                         onStartSleepTimer = { mins -> viewModel.startSleepTimer(mins) },
                         onStartSleepEndOfTrack = { viewModel.startSleepTimerEndOfTrack() },
                         onCancelSleepTimer = { viewModel.cancelSleepTimer() },
@@ -625,6 +666,8 @@ fun BitChordExperienceRoot(
                         }
                     },
                     onOpenSnakeGame = { showSnakeGame = true },
+                    onOpenCustomization = { showCustomization = true },
+                    onOpenFeaturesHub = { showFeaturesHub = true },
                 )
             }
         }
@@ -680,20 +723,162 @@ fun BitChordExperienceRoot(
         }
 
         if (showDualDeck) {
+            val deckBOnlineTracks = remember(onlineResults, onlineRecs) {
+                (onlineResults + onlineRecs).distinctBy { it.uiKey }
+            }
             DualDeckMixSheet(
-                state = dualDeckState,
+                state = dualDeckMixState,
                 onStateChange = { next ->
-                    dualDeckState = next
-                    if (next.syncLocked && !dspState.automixEnabled) {
-                        viewModel.updateDspAutomixEnabled(true)
+                    if (next.syncLocked != dspState.automixEnabled) {
+                        viewModel.updateDspAutomixEnabled(next.syncLocked)
                     }
                 },
                 onToggleDeckAPlay = { viewModel.playback.playPause() },
-                onToggleDeckBPlay = {
-                    onlineUpNextQueue.firstOrNull()?.let { viewModel.playOnlineTrack(it) }
-                        ?: viewModel.skipNext()
+                onToggleDeckBPlay = { viewModel.toggleDualDeckBPlay() },
+                availableTracks = tracks,
+                onlineTracks = deckBOnlineTracks,
+                onSelectDeckBTrack = { track -> viewModel.loadDualDeckBTrack(track) },
+                onSelectDeckBOnlineTrack = { rec -> viewModel.loadDualDeckBTrack(rec) },
+                onSeekDeckA = { frac ->
+                    val dur = playbackState.durationMs.coerceAtLeast(1L)
+                    viewModel.seekTo((frac.coerceIn(0f, 1f) * dur).toLong())
                 },
+                onSeekDeckB = { frac -> viewModel.seekDualDeckB(frac) },
+                onDeckAVolumeChange = { vol -> viewModel.setDualDeckVolumes(vol, runtimeDualDeck.deckBVolume) },
+                onDeckBVolumeChange = { vol -> viewModel.setDualDeckVolumes(runtimeDualDeck.deckAVolume, vol) },
+                onCrossfaderChange = { cf -> viewModel.setDualDeckCrossfader(cf) },
+                onStopDeckB = { viewModel.stopDualDeckB() },
                 onDismiss = { showDualDeck = false },
+            )
+        }
+
+        if (showCustomization) {
+            val customState = remember(selectedExperience, uiPrefs, themeSettings) {
+                UnifiedCustomizationState(
+                    activeExperienceId = selectedExperience.id,
+                    playerShape = UnifiedPlayerShape.entries.firstOrNull { it.name == uiPrefs.playerSurfaceMode.name }
+                        ?: UnifiedPlayerShape.STANDARD,
+                    seekbarStyle = SeekbarStyle.entries.firstOrNull { it.name.equals(uiPrefs.seekbarStyle, ignoreCase = true) }
+                        ?: SeekbarStyle.WavyRolling,
+                    lyricsStyle = UnifiedLyricsStyle.entries.firstOrNull { it.name == uiPrefs.lyricsStyle.name }
+                        ?: UnifiedLyricsStyle.FLOW,
+                    lyricsFontScale = uiPrefs.lyricsFontScale,
+                    backdropShader = BackdropShaderStyle.entries.firstOrNull { it.name.equals(uiPrefs.backdropStyle, ignoreCase = true) }
+                        ?: BackdropShaderStyle.ArtworkMesh,
+                    appearanceMode = themeSettings.appearance,
+                    dynamicAlbumArtColors = themeSettings.backgroundArtwork,
+                    accentColorArgb = themeSettings.accentArgb,
+                    cornerStyle = themeSettings.cornerStyle,
+                )
+            }
+            UnifiedCustomizationSheet(
+                state = customState,
+                onStateChange = { updated ->
+                    val surfaceMode = PlayerSurfaceMode.entries.firstOrNull { it.name == updated.playerShape.name }
+                        ?: PlayerSurfaceMode.STANDARD
+                    val lyricsMode = LastWaveLyricsStyle.entries.firstOrNull { it.name == updated.lyricsStyle.name }
+                        ?: LastWaveLyricsStyle.FLOW
+                    if (surfaceMode != uiPrefs.playerSurfaceMode) {
+                        viewModel.updateUnifiedPlayerSurface(surfaceMode)
+                    }
+                    if (updated.seekbarStyle.name != uiPrefs.seekbarStyle) {
+                        viewModel.updateUnifiedSeekbarStyle(updated.seekbarStyle.name)
+                    }
+                    if (lyricsMode != uiPrefs.lyricsStyle) {
+                        viewModel.updateUnifiedLyricsStyle(lyricsMode)
+                    }
+                    if (updated.backdropShader.name != uiPrefs.backdropStyle) {
+                        viewModel.updateUnifiedBackdropStyle(updated.backdropShader.name)
+                    }
+                    if (updated.lyricsFontScale != uiPrefs.lyricsFontScale) {
+                        viewModel.updateExperienceUiPrefs { it.copy(lyricsFontScale = updated.lyricsFontScale).coerced() }
+                    }
+                    if (
+                        updated.appearanceMode != themeSettings.appearance ||
+                        updated.dynamicAlbumArtColors != themeSettings.backgroundArtwork ||
+                        updated.accentColorArgb != themeSettings.accentArgb ||
+                        updated.cornerStyle != themeSettings.cornerStyle
+                    ) {
+                        viewModel.updateThemeSettings { prev ->
+                            prev.copy(
+                                appearance = updated.appearanceMode,
+                                backgroundArtwork = updated.dynamicAlbumArtColors,
+                                accentArgb = updated.accentColorArgb,
+                                cornerStyle = updated.cornerStyle,
+                            )
+                        }
+                    }
+                },
+                onApplyExperienceRestart = { selectedId ->
+                    val target = AppExperience.fromId(selectedId)
+                    showCustomization = false
+                    viewModel.switchExperience(
+                        experience = target,
+                        activity = activity,
+                        restartImmediately = activity != null,
+                    )
+                },
+                onOpenExperiencePicker = {
+                    showCustomization = false
+                    showExperiencePicker = true
+                },
+                onDismiss = { showCustomization = false },
+            )
+        }
+
+        if (showFeaturesHub) {
+            UnifiedFeaturesHubDialog(
+                onOpenDualDeck = {
+                    showFeaturesHub = false
+                    showDualDeck = true
+                },
+                onOpenEqualizerAnd8D = {
+                    showFeaturesHub = false
+                    showEqualizer = true
+                },
+                onOpenSignalPath = {
+                    showFeaturesHub = false
+                    viewModel.refreshAudioRoute()
+                    showSignalPath = true
+                },
+                onOpenStatsAndRewind = {
+                    showFeaturesHub = false
+                    showStatsSheet = true
+                },
+                onOpenSmartPlaylists = {
+                    showFeaturesHub = false
+                    activeSubView = BitChordSubView.SmartMixes
+                },
+                onOpenPlaylistPortability = {
+                    showFeaturesHub = false
+                    portabilityPlaylist = null
+                    showPortabilityDialog = true
+                },
+                onOpenLyricsEditorAndShare = if (currentTrack != null) {
+                    {
+                        showFeaturesHub = false
+                        showNowPlaying = true
+                    }
+                } else null,
+                onOpenSnakeMiniGame = {
+                    showFeaturesHub = false
+                    showSnakeGame = true
+                },
+                onOpenRescueDiagnostics = {
+                    showFeaturesHub = false
+                    scope.launch {
+                        diagnosticsBackupJson = viewModel.exportFullBackupJson()
+                        showDiagnosticsDialog = true
+                    }
+                },
+                onOpenCustomization = {
+                    showFeaturesHub = false
+                    showCustomization = true
+                },
+                activeExperienceTitle = selectedExperience.title,
+                eightDActive = dspState.eightDEnabled,
+                deckBPlaying = runtimeDualDeck.deckBPlaying,
+                onDismiss = { showFeaturesHub = false },
             )
         }
 
@@ -1228,6 +1413,10 @@ private fun mapDspStateToEqualizerState(
         skipSilence = dsp.skipSilenceEnabled,
         sleepTimerMinutes = sleepRemainingMs?.let { ((it / 60_000L) + 1).toInt() },
         sleepAfterCurrentTrack = dsp.sleepAfterCurrentTrack,
+        eightDEnabled = dsp.eightDEnabled,
+        eightDSpeedHz = dsp.eightDSpeed,
+        eightDDepth = dsp.eightDDepth,
+        eightDRoomWarmth = dsp.eightDRoomWarmth,
     )
 }
 
@@ -1267,6 +1456,18 @@ private fun applyEqualizerStateToViewModel(
     }
     if (prev.skipSilence != next.skipSilence) {
         viewModel.updateDspSkipSilence(next.skipSilence)
+    }
+    if (prev.eightDEnabled != next.eightDEnabled) {
+        viewModel.updateDspEightDEnabled(next.eightDEnabled)
+    }
+    if (prev.eightDSpeedHz != next.eightDSpeedHz) {
+        viewModel.updateDspEightDSpeed(next.eightDSpeedHz)
+    }
+    if (prev.eightDDepth != next.eightDDepth) {
+        viewModel.updateDspEightDDepth(next.eightDDepth)
+    }
+    if (prev.eightDRoomWarmth != next.eightDRoomWarmth) {
+        viewModel.updateDspEightDRoomWarmth(next.eightDRoomWarmth)
     }
     if (prev.sleepAfterCurrentTrack != next.sleepAfterCurrentTrack && next.sleepAfterCurrentTrack) {
         viewModel.startSleepTimerEndOfTrack()

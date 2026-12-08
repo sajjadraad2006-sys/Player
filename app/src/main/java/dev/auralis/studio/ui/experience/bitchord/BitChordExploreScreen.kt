@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -58,6 +60,7 @@ fun BitChordExploreScreen(
     smartPlaylists: List<SmartPlaylistPreset>,
     tracks: List<Track>,
     onlineRecommendations: List<CanonicalRecording>,
+    isLoadingRecommendations: Boolean = false,
     statsSummary: ListeningStatsSummary,
     listState: LazyListState = rememberLazyListState(),
     bottomPadding: Dp = 150.dp,
@@ -65,6 +68,7 @@ fun BitChordExploreScreen(
     onPlaySmartPlaylist: (SmartPlaylistPreset) -> Unit,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onPlayOnlineTrack: (CanonicalRecording) -> Unit,
+    onRefreshOnlineRecommendations: () -> Unit = {},
 ) {
     val colors = LocalBitChordColors.current
     val newReleases = remember(tracks) {
@@ -183,11 +187,15 @@ fun BitChordExploreScreen(
         }
 
         // Charts (Top Tracks from Stats + Online Recommendations)
-        val hasCharts = statsSummary.topTracks.isNotEmpty() || onlineRecommendations.isNotEmpty()
+        val hasCharts = statsSummary.topTracks.isNotEmpty() || onlineRecommendations.isNotEmpty() || isLoadingRecommendations
         if (hasCharts) {
             item(key = "explore_charts") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    BitChordSectionHeader(title = "Charts & Trending")
+                    BitChordSectionHeader(
+                        title = "Charts & Online Picks",
+                        actionLabel = if (isLoadingRecommendations) "Loading..." else "Refresh",
+                        onAction = onRefreshOnlineRecommendations,
+                    )
                     Surface(
                         shape = BitChordShapes.SettingsGroup,
                         color = colors.surface,
@@ -197,8 +205,30 @@ fun BitChordExploreScreen(
                             .padding(horizontal = BitChordDimens.PageGutter),
                     ) {
                         Column {
-                            if (onlineRecommendations.isNotEmpty()) {
-                                onlineRecommendations.take(6).forEachIndexed { idx, rec ->
+                            if (isLoadingRecommendations && onlineRecommendations.isEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = colors.accentRed,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Fetching trending online picks...",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.onSurfaceVariant,
+                                    )
+                                }
+                            } else if (onlineRecommendations.isNotEmpty()) {
+                                val topRecs = remember(onlineRecommendations) {
+                                    onlineRecommendations.distinctBy { it.uiKey }.take(8)
+                                }
+                                topRecs.forEachIndexed { idx, rec ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -243,7 +273,7 @@ fun BitChordExploreScreen(
                                             modifier = Modifier.size(18.dp),
                                         )
                                     }
-                                    if (idx < 5 && idx < onlineRecommendations.take(6).lastIndex) {
+                                    if (idx < topRecs.lastIndex) {
                                         Box(
                                             modifier = Modifier
                                                 .fillMaxWidth()

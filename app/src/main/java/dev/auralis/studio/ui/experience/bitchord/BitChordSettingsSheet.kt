@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Equalizer
@@ -120,6 +121,8 @@ fun BitChordSettingsSheet(
     onExportFullBackup: suspend () -> String,
     onOpenDiagnostics: () -> Unit,
     onOpenSnakeGame: () -> Unit,
+    onOpenCustomization: () -> Unit = {},
+    onOpenFeaturesHub: () -> Unit = {},
 ) {
     val colors = LocalBitChordColors.current
     val context = LocalContext.current
@@ -185,10 +188,26 @@ fun BitChordSettingsSheet(
                 ),
                 verticalArrangement = Arrangement.spacedBy(18.dp),
             ) {
-                // 1. Experience Switcher
-                if (matches("experience", "theme", "switcher", "lyrune", "bitchord", "cubic", "lastwave")) {
+                // 1. Experience Switcher & Unified Studio
+                if (matches("experience", "theme", "switcher", "lyrune", "bitchord", "cubic", "lastwave", "custom", "hub", "features", "8d", "player", "seekbar", "shader")) {
                     item(key = "settings_experience") {
-                        SettingsSectionGroup(title = "APP EXPERIENCE") {
+                        SettingsSectionGroup(title = "STUDIO & EXPERIENCE") {
+                            SettingsActionRow(
+                                icon = Icons.Rounded.Palette,
+                                title = "Studio Customization",
+                                subtitle = "Player shape, 9 seekbars, 8 shaders, lyrics & dynamic colors",
+                                badge = "Customize",
+                                onClick = onOpenCustomization,
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 52.dp), color = colors.divider)
+                            SettingsActionRow(
+                                icon = Icons.Rounded.DashboardCustomize,
+                                title = "Unified Features Hub",
+                                subtitle = "Dual-Deck DJ, 8D Spatial, Signal Path, Stats & Diagnostics",
+                                badge = "Hub",
+                                onClick = onOpenFeaturesHub,
+                            )
+                            HorizontalDivider(modifier = Modifier.padding(start = 52.dp), color = colors.divider)
                             SettingsActionRow(
                                 icon = Icons.Rounded.SwapHoriz,
                                 title = "App Experience Switcher",

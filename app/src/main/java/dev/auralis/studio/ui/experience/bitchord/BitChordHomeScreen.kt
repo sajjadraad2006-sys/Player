@@ -36,7 +36,9 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -72,6 +74,7 @@ fun BitChordHomeScreen(
     moodCards: List<MoodGenreCard>,
     offlineRecommendations: List<Track>,
     onlineRecommendations: List<CanonicalRecording>,
+    isLoadingRecommendations: Boolean = false,
     activeTrackUri: String?,
     isPlaying: Boolean,
     downloadedCount: Int,
@@ -79,6 +82,7 @@ fun BitChordHomeScreen(
     bottomPadding: androidx.compose.ui.unit.Dp = 150.dp,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onPlayOnlineTrack: (CanonicalRecording) -> Unit,
+    onRefreshOnlineRecommendations: () -> Unit = {},
     onPlaySmartPlaylist: (SmartPlaylistPreset) -> Unit,
     onQuickMix: () -> Unit,
     onOpenMood: (MoodGenreCard) -> Unit,
@@ -207,6 +211,183 @@ fun BitChordHomeScreen(
                                 }
                             },
                         )
+                    }
+                }
+            }
+        }
+
+        // Prominent Online Picks ("Recommended For You") with Refresh + Loading state
+        item(key = "home_online_recommended") {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = BitChordDimens.PageGutter),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Recommended For You",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = colors.onBackground,
+                        )
+                        Text(
+                            text = "Online Picks",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.accentRed,
+                        )
+                    }
+                    Surface(
+                        onClick = onRefreshOnlineRecommendations,
+                        shape = BitChordShapes.SquirclePill,
+                        color = colors.surfaceVariant,
+                        border = colors.rimBorder,
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            if (isLoadingRecommendations) {
+                                CircularProgressIndicator(
+                                    color = colors.accentRed,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Refresh",
+                                    tint = colors.accentRed,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                            Text(
+                                text = if (isLoadingRecommendations) "Loading" else "Refresh",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = colors.onBackground,
+                            )
+                        }
+                    }
+                }
+
+                when {
+                    isLoadingRecommendations && onlineRecommendations.isEmpty() -> {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = BitChordDimens.PageGutter),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(5) { idx ->
+                                Column(modifier = Modifier.width(BitChordDimens.ShelfCardWidth)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(BitChordDimens.ShelfCardWidth)
+                                            .clip(BitChordShapes.Sleeve)
+                                            .background(colors.surfaceVariant)
+                                            .border(0.5.dp, colors.outline, BitChordShapes.Sleeve),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        if (idx == 0) {
+                                            CircularProgressIndicator(
+                                                color = colors.accentRed,
+                                                strokeWidth = 2.5.dp,
+                                                modifier = Modifier.size(24.dp),
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .width(104.dp)
+                                            .height(12.dp)
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .background(colors.surfaceVariant),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    onlineRecommendations.isEmpty() -> {
+                        Surface(
+                            onClick = onRefreshOnlineRecommendations,
+                            shape = BitChordShapes.SettingsGroup,
+                            color = colors.surfaceVariant,
+                            border = colors.rimBorder,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = BitChordDimens.PageGutter),
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(Icons.Rounded.AutoAwesome, null, tint = colors.accentRed)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("No online picks loaded yet", style = MaterialTheme.typography.titleSmall, color = colors.onBackground)
+                                    Text("Tap to fetch fresh streaming recommendations", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                                }
+                                Icon(Icons.Rounded.Refresh, null, tint = colors.accentRed)
+                            }
+                        }
+                    }
+                    else -> {
+                        val recs = remember(onlineRecommendations) { onlineRecommendations.distinctBy { it.uiKey }.take(15) }
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = BitChordDimens.PageGutter),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            items(recs, key = { "rec_${it.uiKey}" }) { rec ->
+                                Column(
+                                    modifier = Modifier
+                                        .width(BitChordDimens.ShelfCardWidth)
+                                        .clickable { onPlayOnlineTrack(rec) },
+                                ) {
+                                    Box {
+                                        BitChordArtworkImage(
+                                            artworkUri = rec.artworkUrl.takeIf { it.isNotBlank() },
+                                            contentDescription = rec.title,
+                                            shape = BitChordShapes.Sleeve,
+                                            modifier = Modifier
+                                                .size(BitChordDimens.ShelfCardWidth)
+                                                .border(0.5.dp, colors.outline, BitChordShapes.Sleeve),
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomEnd)
+                                                .padding(8.dp)
+                                                .size(30.dp)
+                                                .clip(CircleShape)
+                                                .background(colors.accentRed),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = "Play",
+                                                tint = Color.White,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = rec.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.onBackground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = rec.artist,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -444,50 +625,6 @@ fun BitChordHomeScreen(
             }
         }
 
-        // Online Discovery Recommendations shelf
-        if (onlineRecommendations.isNotEmpty()) {
-            item(key = "home_online_shelf") {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    BitChordSectionHeader(title = "Up Next Discovery")
-                    LazyRow(
-                        contentPadding = PaddingValues(horizontal = BitChordDimens.PageGutter),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        items(onlineRecommendations.take(15), key = { it.uiKey }) { rec ->
-                            Column(
-                                modifier = Modifier
-                                    .width(BitChordDimens.ShelfCardWidth)
-                                    .clickable { onPlayOnlineTrack(rec) },
-                            ) {
-                                BitChordArtworkImage(
-                                    artworkUri = rec.artworkUrl.takeIf { it.isNotBlank() },
-                                    contentDescription = rec.title,
-                                    shape = BitChordShapes.Sleeve,
-                                    modifier = Modifier
-                                        .size(BitChordDimens.ShelfCardWidth)
-                                        .border(0.5.dp, colors.outline, BitChordShapes.Sleeve),
-                                )
-                                Spacer(Modifier.height(8.dp))
-                                Text(
-                                    text = rec.title,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = colors.onBackground,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                                Text(
-                                    text = rec.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
 
