@@ -50,6 +50,7 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -1067,6 +1068,8 @@ fun LastWaveTrackRow(
 fun LastWaveQuickActionsSheet(
     sleepTimerRemainingMs: Long?,
     onOpenSettings: () -> Unit,
+    onOpenCustomization: () -> Unit = onOpenSettings,
+    onOpenFeaturesHub: () -> Unit = onOpenSettings,
     onOpenStats: () -> Unit,
     onOpenRewind: () -> Unit,
     onOpenSleepTimer: () -> Unit,
@@ -1089,6 +1092,18 @@ fun LastWaveQuickActionsSheet(
                 text = "LastWave Quick Actions",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Black,
+            )
+            QuickActionRow(
+                icon = Icons.Rounded.DashboardCustomize,
+                title = "Unified Features Hub",
+                subtitle = "Dual-Deck DJ Mix, 8D Spatial Studio, Signal Path & Tools",
+                onClick = { onDismiss(); onOpenFeaturesHub() },
+            )
+            QuickActionRow(
+                icon = Icons.Rounded.Settings,
+                title = "Unified Customization Studio",
+                subtitle = "Player shapes, 9 seekbars, shaders, lyrics & dynamic colors",
+                onClick = { onDismiss(); onOpenCustomization() },
             )
             QuickActionRow(
                 icon = Icons.Rounded.Style,

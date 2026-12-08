@@ -49,14 +49,34 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.auralis.studio.core.model.AppExperience
+import dev.auralis.studio.core.model.LastWaveLyricsStyle
 import dev.auralis.studio.core.model.LastWaveNavMode
+import dev.auralis.studio.core.model.PlayerSurfaceMode
+import dev.auralis.studio.core.model.ThemeStyle
 import dev.auralis.studio.core.model.Track
 import dev.auralis.studio.ui.MainViewModel
 import dev.auralis.studio.ui.experience.shared.BackdropShaderStyle
+import dev.auralis.studio.ui.experience.shared.DjDeckState
+import dev.auralis.studio.ui.experience.shared.DualDeckMixSheet
+import dev.auralis.studio.ui.experience.shared.DualDeckMixState
+import dev.auralis.studio.ui.experience.shared.EqPresetOption
+import dev.auralis.studio.ui.experience.shared.EqualizerAndSignalDialog
+import dev.auralis.studio.ui.experience.shared.EqualizerControlState
 import dev.auralis.studio.ui.experience.shared.ExperiencePickerSheet
+import dev.auralis.studio.ui.experience.shared.ReverbPresetOption
 import dev.auralis.studio.ui.experience.shared.RewindStoryDeckDialog
 import dev.auralis.studio.ui.experience.shared.RewindStorySlide as SharedRewindSlide
+import dev.auralis.studio.ui.experience.shared.SeekbarStyle
+import dev.auralis.studio.ui.experience.shared.SignalPathDialog
+import dev.auralis.studio.ui.experience.shared.SignalPathSnapshot
+import dev.auralis.studio.ui.experience.shared.SignalVerdict
+import dev.auralis.studio.ui.experience.shared.UnifiedCustomizationSheet
+import dev.auralis.studio.ui.experience.shared.UnifiedCustomizationState
+import dev.auralis.studio.ui.experience.shared.UnifiedFeaturesHubDialog
+import dev.auralis.studio.ui.experience.shared.UnifiedLyricsStyle
+import dev.auralis.studio.ui.experience.shared.UnifiedPlayerShape
 import dev.auralis.studio.ui.experience.shared.rememberArtworkVisualPalette
+import kotlin.math.roundToInt
 import kotlinx.coroutines.launch
 
 private enum class LastWaveOverlay {
@@ -95,6 +115,8 @@ fun LastWaveExperienceRoot(
     val smartPresets by viewModel.smartPlaylistPresets.collectAsStateWithLifecycle()
     val offlineRecommendations by viewModel.offlineRecommendations.collectAsStateWithLifecycle()
     val onlineRecommendations by viewModel.onlineRecommendations.collectAsStateWithLifecycle()
+    val isLoadingRecommendations by viewModel.isLoadingRecommendations.collectAsStateWithLifecycle()
+    val dualDeckRuntimeState by viewModel.dualDeckState.collectAsStateWithLifecycle()
     val autoplayEnabled by viewModel.autoplayEnabled.collectAsStateWithLifecycle()
 
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -180,6 +202,11 @@ fun LastWaveExperienceRoot(
     var showLinkResolver by remember { mutableStateOf(false) }
     var showRewindFromHeader by remember { mutableStateOf(false) }
     var showPortabilitySheet by remember { mutableStateOf(false) }
+    var showRootFeaturesHub by remember { mutableStateOf(false) }
+    var showRootCustomization by remember { mutableStateOf(false) }
+    var showRootDualDeck by remember { mutableStateOf(false) }
+    var showRootEq8D by remember { mutableStateOf(false) }
+    var showRootSignalPath by remember { mutableStateOf(false) }
     var contextMenuTrack by remember { mutableStateOf<Track?>(null) }
     var playlistPickerTrack by remember { mutableStateOf<Track?>(null) }
 
@@ -316,6 +343,11 @@ fun LastWaveExperienceRoot(
                                     onExportFullBackup = { viewModel.exportFullBackupJson() },
                                     onRestoreBackupJson = { raw -> viewModel.importPlaylist(raw, "Restored Backup", null) },
                                     onOpenPortability = { showPortabilitySheet = true },
+                                    onOpenDualDeck = { showRootDualDeck = true },
+                                    onOpenEqualizerAnd8D = { showRootEq8D = true },
+                                    onOpenSignalPath = { showRootSignalPath = true },
+                                    onOpenStatsAndRewind = { showRewindFromHeader = true },
+                                    deckBPlaying = dualDeckRuntimeState.deckBPlaying,
                                 )
                             }
 
@@ -336,6 +368,7 @@ fun LastWaveExperienceRoot(
                                                 homeLayout = homeLayout,
                                                 offlineRecommendations = offlineRecommendations,
                                                 onlineRecommendations = onlineRecommendations,
+                                                isLoadingRecommendations = isLoadingRecommendations,
                                                 smartPresets = smartPresets,
                                                 moodGenreCards = viewModel.moodGenreCards,
                                                 listeningStats = listeningStats,
@@ -373,6 +406,7 @@ fun LastWaveExperienceRoot(
                                                     playerVisible = true
                                                 },
                                                 onToggleAutoplay = { viewModel.toggleAutoplay() },
+                                                onRefreshOnlineRecommendations = { viewModel.refreshOnlineRecommendations() },
                                                 onSearchOnline = { viewModel.searchOnline(it) },
                                                 onSearchPlaylists = { viewModel.searchOnlinePlaylists(it) },
                                                 onTrackMore = { contextMenuTrack = it },
@@ -497,9 +531,16 @@ fun LastWaveExperienceRoot(
                     artworkPalette = artworkPalette,
                     isLiked = isLiked,
                     uiPrefs = uiPrefs,
+                    themeSettings = themeSettings,
+                    selectedExperience = selectedExperience,
                     shaderStyle = shaderStyle,
                     audioDspState = audioDspState,
                     signalStages = signalStages,
+                    dualDeckRuntimeState = dualDeckRuntimeState,
+                    availableTracks = tracks,
+                    onlineTracks = remember(onlineResults, onlineRecommendations) {
+                        (onlineResults + onlineRecommendations).distinctBy { it.uiKey }
+                    },
                     lyricsState = lyricsState,
                     lyricsCandidates = lyricsCandidates,
                     isSearchingLyricsCandidates = isSearchingLyricsCandidates,
@@ -516,11 +557,27 @@ fun LastWaveExperienceRoot(
                     onToggleShuffle = { viewModel.playback.toggleShuffle() },
                     onCycleRepeat = { viewModel.playback.cycleRepeat() },
                     onUpdateUiPrefs = { viewModel.updateExperienceUiPrefs(it) },
+                    onUpdateTheme = { viewModel.updateTheme(it) },
+                    onSwitchExperience = { exp ->
+                        viewModel.switchExperience(exp, activity, restartImmediately = activity != null)
+                    },
+                    onOpenExperiencePicker = { showExperiencePicker = true },
                     onChangeShaderStyle = { st ->
                         shaderStyle = st
                         lwPrefs.edit().putString("player_shader", st.name).apply()
                     },
                     onUpdateDspState = { next -> viewModel.updateDspState { next } },
+                    onUpdateEightDEnabled = { viewModel.updateDspEightDEnabled(it) },
+                    onUpdateEightDSpeed = { viewModel.updateDspEightDSpeed(it) },
+                    onUpdateEightDDepth = { viewModel.updateDspEightDDepth(it) },
+                    onUpdateEightDRoomWarmth = { viewModel.updateDspEightDRoomWarmth(it) },
+                    onLoadDualDeckBTrack = { viewModel.loadDualDeckBTrack(it) },
+                    onLoadDualDeckBOnlineTrack = { viewModel.loadDualDeckBTrack(it) },
+                    onToggleDualDeckBPlay = { viewModel.toggleDualDeckBPlay() },
+                    onSeekDualDeckB = { viewModel.seekDualDeckB(it) },
+                    onSetDualDeckCrossfader = { viewModel.setDualDeckCrossfader(it) },
+                    onSetDualDeckVolumes = { a, b -> viewModel.setDualDeckVolumes(a, b) },
+                    onStopDualDeckB = { viewModel.stopDualDeckB() },
                     onStartSleepTimer = { viewModel.startSleepTimer(it) },
                     onEndOfTrackSleepTimer = { viewModel.startSleepTimerEndOfTrack() },
                     onCancelSleepTimer = { viewModel.cancelSleepTimer() },
@@ -548,6 +605,8 @@ fun LastWaveExperienceRoot(
             LastWaveQuickActionsSheet(
                 sleepTimerRemainingMs = sleepTimerRemainingMs,
                 onOpenSettings = { overlay = LastWaveOverlay.SETTINGS },
+                onOpenCustomization = { showRootCustomization = true },
+                onOpenFeaturesHub = { showRootFeaturesHub = true },
                 onOpenStats = {
                     overlay = LastWaveOverlay.NONE
                     scope.launch { pagerState.animateScrollToPage(LastWaveTab.STATS.ordinal) }
@@ -633,6 +692,238 @@ fun LastWaveExperienceRoot(
                 onExportPlaylist = { id, fmt -> viewModel.exportPlaylist(id, fmt) },
                 onImportPlaylist = { raw, name, fmt -> viewModel.importPlaylist(raw, name, fmt) },
                 onDismiss = { showPortabilitySheet = false },
+            )
+        }
+
+        if (showRootFeaturesHub) {
+            UnifiedFeaturesHubDialog(
+                onOpenDualDeck = { showRootFeaturesHub = false; showRootDualDeck = true },
+                onOpenEqualizerAnd8D = { showRootFeaturesHub = false; showRootEq8D = true },
+                onOpenSignalPath = { showRootFeaturesHub = false; showRootSignalPath = true },
+                onOpenStatsAndRewind = { showRootFeaturesHub = false; showRewindFromHeader = true },
+                onOpenPlaylistPortability = { showRootFeaturesHub = false; showPortabilitySheet = true },
+                onOpenCustomization = { showRootFeaturesHub = false; showRootCustomization = true },
+                activeExperienceTitle = selectedExperience.title,
+                eightDActive = audioDspState.eightDEnabled,
+                deckBPlaying = dualDeckRuntimeState.deckBPlaying,
+                onDismiss = { showRootFeaturesHub = false },
+            )
+        }
+
+        if (showRootCustomization) {
+            val resolvedBackdrop = BackdropShaderStyle.entries.firstOrNull {
+                it.name.equals(uiPrefs.backdropStyle, ignoreCase = true)
+            } ?: shaderStyle
+            UnifiedCustomizationSheet(
+                state = UnifiedCustomizationState(
+                    activeExperienceId = selectedExperience.name,
+                    playerShape = UnifiedPlayerShape.entries.firstOrNull { it.id == uiPrefs.playerSurfaceMode.name }
+                        ?: UnifiedPlayerShape.STANDARD,
+                    seekbarStyle = SeekbarStyle.entries.firstOrNull { it.name.equals(uiPrefs.seekbarStyle, ignoreCase = true) }
+                        ?: SeekbarStyle.WavyRolling,
+                    lyricsStyle = UnifiedLyricsStyle.entries.firstOrNull { it.id == uiPrefs.lyricsStyle.name }
+                        ?: UnifiedLyricsStyle.FLOW,
+                    lyricsFontScale = uiPrefs.lyricsFontScale,
+                    backdropShader = resolvedBackdrop,
+                    appearanceMode = themeSettings.appearance,
+                    dynamicAlbumArtColors = themeSettings.style == ThemeStyle.DYNAMIC_ART,
+                    accentColorArgb = themeSettings.accentArgb,
+                    cornerStyle = themeSettings.cornerStyle,
+                ),
+                onStateChange = { updated ->
+                    val nextSurface = PlayerSurfaceMode.entries.firstOrNull { it.name == updated.playerShape.id }
+                        ?: PlayerSurfaceMode.STANDARD
+                    val nextLyrics = LastWaveLyricsStyle.entries.firstOrNull { it.name == updated.lyricsStyle.id }
+                        ?: LastWaveLyricsStyle.FLOW
+                    viewModel.updateExperienceUiPrefs { prefs ->
+                        prefs.withUnifiedSurface(nextSurface)
+                            .withUnifiedSeekbar(updated.seekbarStyle.name)
+                            .withUnifiedLyrics(nextLyrics)
+                            .withUnifiedBackdrop(updated.backdropShader.name)
+                            .copy(lyricsFontScale = updated.lyricsFontScale)
+                    }
+                    if (updated.backdropShader != shaderStyle) {
+                        shaderStyle = updated.backdropShader
+                        lwPrefs.edit().putString("player_shader", updated.backdropShader.name).apply()
+                    }
+                    val nextPreset = if (updated.dynamicAlbumArtColors) {
+                        LastWaveAccentPreset.DYNAMIC
+                    } else {
+                        LastWaveAccentPreset.fromAccentArgb(updated.accentColorArgb, isSignature = false)
+                    }
+                    accentPreset = nextPreset
+                    lwPrefs.edit().putString("accent_preset", nextPreset.id).apply()
+                    viewModel.updateTheme(
+                        themeSettings.copy(
+                            appearance = updated.appearanceMode,
+                            style = if (updated.dynamicAlbumArtColors) ThemeStyle.DYNAMIC_ART else ThemeStyle.GLASS,
+                            accentArgb = updated.accentColorArgb,
+                            cornerStyle = updated.cornerStyle,
+                        ),
+                    )
+                },
+                onApplyExperienceRestart = { selectedId ->
+                    showRootCustomization = false
+                    viewModel.switchExperience(
+                        AppExperience.fromId(selectedId),
+                        activity,
+                        restartImmediately = activity != null,
+                    )
+                },
+                onOpenExperiencePicker = {
+                    showRootCustomization = false
+                    showExperiencePicker = true
+                },
+                onDismiss = { showRootCustomization = false },
+            )
+        }
+
+        if (showRootDualDeck) {
+            val deckBDur = dualDeckRuntimeState.deckBDurationMs.coerceAtLeast(1L)
+            val deckBProg = if (dualDeckRuntimeState.deckBDurationMs > 0L) {
+                (dualDeckRuntimeState.deckBPositionMs.toFloat() / deckBDur.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
+            val onlinePool = remember(onlineResults, onlineRecommendations) {
+                (onlineResults + onlineRecommendations).distinctBy { it.uiKey }
+            }
+            DualDeckMixSheet(
+                state = DualDeckMixState(
+                    deckA = DjDeckState(
+                        label = "DECK A",
+                        title = dualDeckRuntimeState.deckATitle.ifBlank { currentTrack?.title ?: "Active Track" },
+                        artist = dualDeckRuntimeState.deckAArtist.ifBlank { currentTrack?.artist ?: "LastWave" },
+                        artworkUri = dualDeckRuntimeState.deckAArtworkUri ?: currentTrack?.artworkUri,
+                        bpm = 124f,
+                        progress = playbackProgress,
+                        isPlaying = playbackState.isPlaying,
+                        volume = dualDeckRuntimeState.deckAVolume,
+                        positionMs = playbackState.positionMs,
+                        durationMs = durationMs,
+                    ),
+                    deckB = DjDeckState(
+                        label = "DECK B",
+                        title = dualDeckRuntimeState.deckBTitle.ifBlank { "Select Deck B Track" },
+                        artist = dualDeckRuntimeState.deckBArtist.ifBlank { "Tap below to load a track" },
+                        artworkUri = dualDeckRuntimeState.deckBArtworkUri,
+                        bpm = 124f,
+                        progress = deckBProg,
+                        isPlaying = dualDeckRuntimeState.deckBPlaying,
+                        volume = dualDeckRuntimeState.deckBVolume,
+                        positionMs = dualDeckRuntimeState.deckBPositionMs,
+                        durationMs = dualDeckRuntimeState.deckBDurationMs,
+                    ),
+                    crossfader = dualDeckRuntimeState.crossfader,
+                    deckBLoading = dualDeckRuntimeState.deckBLoading,
+                    deckBError = dualDeckRuntimeState.deckBError,
+                    deckAVolume = dualDeckRuntimeState.deckAVolume,
+                    deckBVolume = dualDeckRuntimeState.deckBVolume,
+                ),
+                onStateChange = { },
+                onToggleDeckAPlay = { viewModel.playback.playPause() },
+                onToggleDeckBPlay = { viewModel.toggleDualDeckBPlay() },
+                availableTracks = tracks,
+                onlineTracks = onlinePool,
+                onSelectDeckBTrack = { viewModel.loadDualDeckBTrack(it) },
+                onSelectDeckBOnlineTrack = { viewModel.loadDualDeckBTrack(it) },
+                onSeekDeckA = { frac -> viewModel.seekTo((frac * durationMs).toLong()) },
+                onSeekDeckB = { viewModel.seekDualDeckB(it) },
+                onDeckAVolumeChange = { v -> viewModel.setDualDeckVolumes(v, dualDeckRuntimeState.deckBVolume) },
+                onDeckBVolumeChange = { v -> viewModel.setDualDeckVolumes(dualDeckRuntimeState.deckAVolume, v) },
+                onCrossfaderChange = { viewModel.setDualDeckCrossfader(it) },
+                onStopDeckB = { viewModel.stopDualDeckB() },
+                onDismiss = { showRootDualDeck = false },
+            )
+        }
+
+        if (showRootEq8D) {
+            val reverbIdx = audioDspState.reverbPreset.coerceIn(0, ReverbPresetOption.entries.lastIndex)
+            val matchedPreset = EqPresetOption.BuiltIn.firstOrNull {
+                it.name.equals(audioDspState.eqPresetName, ignoreCase = true)
+            }?.id ?: "flat"
+            EqualizerAndSignalDialog(
+                state = EqualizerControlState(
+                    enabled = audioDspState.eqEnabled,
+                    bandCount = audioDspState.bandLevelsDb.size.let { if (it == 7) 7 else 10 },
+                    bandsDb = audioDspState.bandLevelsDb,
+                    activePresetId = matchedPreset,
+                    tonePadX = (audioDspState.tonePadX * 5f).roundToInt().coerceIn(-5, 5),
+                    tonePadY = (audioDspState.tonePadY * 5f).roundToInt().coerceIn(-5, 5),
+                    bassBoost = (audioDspState.bassBoostStrength / 1000f).coerceIn(0f, 1f),
+                    reverbPreset = ReverbPresetOption.entries[reverbIdx],
+                    loudness = (audioDspState.loudnessGainMb / 1500f).coerceIn(0f, 1f),
+                    balance = audioDspState.balanceLR,
+                    speed = audioDspState.speed,
+                    pitchSemitones = ((audioDspState.pitch - 1f) * 12f).coerceIn(-12f, 12f),
+                    crossfadeSeconds = audioDspState.crossfadeSeconds.toFloat(),
+                    skipSilence = audioDspState.skipSilenceEnabled,
+                    sleepTimerMinutes = sleepTimerRemainingMs?.let { ((it + 59_999L) / 60_000L).toInt().coerceAtLeast(1) },
+                    sleepAfterCurrentTrack = audioDspState.sleepAfterCurrentTrack,
+                    eightDEnabled = audioDspState.eightDEnabled,
+                    eightDSpeedHz = audioDspState.eightDSpeed,
+                    eightDDepth = audioDspState.eightDDepth,
+                    eightDRoomWarmth = audioDspState.eightDRoomWarmth,
+                ),
+                onStateChange = { updated ->
+                    viewModel.updateDspState { prev ->
+                        prev.copy(
+                            eqEnabled = updated.enabled,
+                            bandLevelsDb = updated.bandsDb,
+                            eqPresetName = EqPresetOption.BuiltIn.firstOrNull { it.id == updated.activePresetId }?.name ?: "Custom",
+                            tonePadX = updated.tonePadX / 5f,
+                            tonePadY = updated.tonePadY / 5f,
+                            bassBoostStrength = (updated.bassBoost * 1000f).roundToInt().coerceIn(0, 1000),
+                            reverbPreset = updated.reverbPreset.ordinal,
+                            loudnessGainMb = (updated.loudness * 1500f).roundToInt().coerceIn(0, 1500),
+                            loudnessNormalized = updated.loudness > 0.02f,
+                            balanceLR = updated.balance,
+                            speed = updated.speed,
+                            pitch = (1f + updated.pitchSemitones / 12f).coerceIn(0.5f, 2f),
+                            crossfadeSeconds = updated.crossfadeSeconds.roundToInt().coerceIn(0, 15),
+                            skipSilenceEnabled = updated.skipSilence,
+                            eightDEnabled = updated.eightDEnabled,
+                            eightDSpeed = updated.eightDSpeedHz,
+                            eightDDepth = updated.eightDDepth,
+                            eightDRoomWarmth = updated.eightDRoomWarmth,
+                        )
+                    }
+                    viewModel.updateDspEightDEnabled(updated.eightDEnabled)
+                    viewModel.updateDspEightDSpeed(updated.eightDSpeedHz)
+                    viewModel.updateDspEightDDepth(updated.eightDDepth)
+                    viewModel.updateDspEightDRoomWarmth(updated.eightDRoomWarmth)
+                },
+                onOpenSignalPath = { showRootEq8D = false; showRootSignalPath = true },
+                onOpenDualDeck = { showRootEq8D = false; showRootDualDeck = true },
+                onDismiss = { showRootEq8D = false },
+            )
+        }
+
+        if (showRootSignalPath) {
+            SignalPathDialog(
+                snapshot = SignalPathSnapshot(
+                    verdict = when {
+                        !audioDspState.eqEnabled && audioDspState.sampleRateHz >= 48_000 -> SignalVerdict.BIT_PERFECT
+                        audioDspState.eqEnabled -> SignalVerdict.ENHANCED
+                        else -> SignalVerdict.DIRECT
+                    },
+                    sourceCodec = currentTrack?.mimeType?.substringAfter('/')?.uppercase() ?: "FLAC / AAC",
+                    sourceSampleRateHz = audioDspState.sampleRateHz,
+                    sourceBitDepth = audioDspState.bitDepth,
+                    sourceBitrateKbps = if (audioDspState.bitDepth >= 24) 2116 else 1411,
+                    decoderName = signalStages.getOrNull(1)?.title ?: "Media3 / FFmpeg PCM",
+                    decoderFormat = signalStages.getOrNull(1)?.detail ?: "32-bit Float PCM",
+                    dspEnabled = audioDspState.eqEnabled,
+                    dspSummary = buildString {
+                        append(if (audioDspState.eqEnabled) "10-Band EQ (${audioDspState.eqPresetName})" else "Bypassed")
+                        if (audioDspState.eightDEnabled) append(" + 8D Spatial")
+                        if (audioDspState.automixEnabled) append(" + AutoMix")
+                    },
+                    outputDevice = audioDspState.outputRouteLabel,
+                    outputSampleRateHz = audioDspState.sampleRateHz,
+                    outputBitDepth = audioDspState.bitDepth,
+                ),
+                onDismiss = { showRootSignalPath = false },
             )
         }
 
