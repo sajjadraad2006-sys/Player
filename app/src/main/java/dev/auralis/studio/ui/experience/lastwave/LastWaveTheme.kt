@@ -34,6 +34,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.auralis.studio.core.model.AppearanceMode
 import dev.auralis.studio.core.model.ThemeSettings
+import dev.auralis.studio.core.model.ThemeStyle
 import dev.auralis.studio.ui.experience.shared.ArtworkVisualPalette
 
 // ── Obsidian Dark Palette ────────────────────────────────────────────────────
@@ -122,16 +123,17 @@ enum class LastWaveAccentPreset(
     AMBER("amber", "Amber", Color(0xFFE0A030), Color(0xFFB7791F), Color(0xFFFFCA28)),
     ROSE("rose", "Rose", Color(0xFFE0507A), Color(0xFFC2185B), Color(0xFFFF80AB)),
     DYNAMIC("dynamic", "Dynamic Art", Color(0xFFC9FB00), Color(0xFF486300), Color(0xFF38E5B7)),
-    MONOCHROME("monochrome", "Monochrome", Color(0xFFD4D4D8), Color(0xFF3F3F46), Color(0xFFA1A1AA));
+    MONOCHROME("monochrome", "Monochrome", Color(0xFFD4D4D8), Color(0xFF3F3F46), Color(0xFFA1A1AA)),
+    CUSTOM("custom", "Custom Accent", Color(0xFFA78BFA), Color(0xFF6D28D9), Color(0xFF38BDF8));
 
     companion object {
         fun fromAccentArgb(argb: Long, isSignature: Boolean): LastWaveAccentPreset {
             val c = Color(argb.toInt())
             entries.firstOrNull {
-                it != DYNAMIC && it != MONOCHROME &&
+                it != DYNAMIC && it != MONOCHROME && it != CUSTOM &&
                     (it.darkPrimary.toArgb() == c.toArgb() || it.lightPrimary.toArgb() == c.toArgb())
             }?.let { return it }
-            return if (isSignature) SIGNATURE else CRIMSON
+            return if (isSignature) SIGNATURE else CUSTOM
         }
     }
 }
@@ -214,17 +216,21 @@ private fun buildLastWaveScheme(
     isSignature: Boolean,
     preset: LastWaveAccentPreset,
     artworkPalette: ArtworkVisualPalette,
+    customAccentArgb: Long,
 ): Pair<ColorScheme, LastWaveTokens> {
+    val customColor = Color(customAccentArgb.toInt())
     if (!isDark) {
         // Light mode (LastWave Signature Light #F2FBF7 or tinted light)
         val primary = when (preset) {
             LastWaveAccentPreset.DYNAMIC -> artworkPalette.dominant
             LastWaveAccentPreset.SIGNATURE -> LastWavePalette.SigLightPrimary
+            LastWaveAccentPreset.CUSTOM -> if (customColor.luminance() > 0.72f) lerp(customColor, Color.Black, 0.35f) else customColor
             else -> preset.lightPrimary
         }
         val secondary = when (preset) {
             LastWaveAccentPreset.DYNAMIC -> artworkPalette.vibrant
             LastWaveAccentPreset.SIGNATURE -> LastWavePalette.SigLightSecondary
+            LastWaveAccentPreset.CUSTOM -> lerp(primary, Color(0xFF38BDF8), 0.35f)
             else -> preset.secondaryTint
         }
         val onPrimary = if (primary.luminance() > 0.55f) Color(0xFF0A1400) else Color.White
@@ -292,12 +298,16 @@ private fun buildLastWaveScheme(
             if (v.luminance() < 0.25f) lerp(v, Color.White, 0.35f) else v
         }
         LastWaveAccentPreset.SIGNATURE -> LastWavePalette.SigDarkPrimary
+        LastWaveAccentPreset.CUSTOM -> {
+            if (customColor.luminance() < 0.22f) lerp(customColor, Color.White, 0.32f) else customColor
+        }
         else -> preset.darkPrimary
     }
     val secondary = when (preset) {
         LastWaveAccentPreset.DYNAMIC -> artworkPalette.dominant
         LastWaveAccentPreset.SIGNATURE -> LastWavePalette.SigDarkSecondary
         LastWaveAccentPreset.MONOCHROME -> Color(0xFF9CA3AF)
+        LastWaveAccentPreset.CUSTOM -> lerp(primary, Color(0xFF38E5B7), 0.38f)
         else -> preset.secondaryTint
     }
 
@@ -476,13 +486,19 @@ fun LastWaveExpressiveTheme(
     }
     val isAmoled = themeSettings.appearance == AppearanceMode.AMOLED
 
-    val (rawScheme, rawTokens) = remember(isDark, isAmoled, isSignatureTheme, accentPreset, artworkPalette) {
+    val effectivePreset = when {
+        themeSettings.style == ThemeStyle.DYNAMIC_ART -> LastWaveAccentPreset.DYNAMIC
+        else -> accentPreset
+    }
+
+    val (rawScheme, rawTokens) = remember(isDark, isAmoled, isSignatureTheme, effectivePreset, artworkPalette, themeSettings.accentArgb) {
         buildLastWaveScheme(
             isDark = isDark,
             isAmoled = isAmoled,
             isSignature = isSignatureTheme,
-            preset = accentPreset,
+            preset = effectivePreset,
             artworkPalette = artworkPalette,
+            customAccentArgb = themeSettings.accentArgb,
         )
     }
 

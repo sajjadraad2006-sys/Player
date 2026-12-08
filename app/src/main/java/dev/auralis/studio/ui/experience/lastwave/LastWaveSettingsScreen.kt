@@ -90,12 +90,20 @@ import dev.auralis.studio.core.model.HomeLayoutSettings
 import dev.auralis.studio.core.model.LastWaveLyricsStyle
 import dev.auralis.studio.core.model.LastWaveNavMode
 import dev.auralis.studio.core.model.LastWaveSeekbarStyle
+import dev.auralis.studio.core.model.PlayerSurfaceMode
 import dev.auralis.studio.core.model.ThemeSettings
+import dev.auralis.studio.core.model.ThemeStyle
 import dev.auralis.studio.online.DownloadQuality
 import dev.auralis.studio.ui.experience.shared.BackdropShaderStyle
 import dev.auralis.studio.ui.experience.shared.ExperiencePickerSheet
 import dev.auralis.studio.ui.experience.shared.RescueDiagnosticsDialog
+import dev.auralis.studio.ui.experience.shared.SeekbarStyle
 import dev.auralis.studio.ui.experience.shared.SnakeMiniGameDialog
+import dev.auralis.studio.ui.experience.shared.UnifiedCustomizationSheet
+import dev.auralis.studio.ui.experience.shared.UnifiedCustomizationState
+import dev.auralis.studio.ui.experience.shared.UnifiedFeaturesHubDialog
+import dev.auralis.studio.ui.experience.shared.UnifiedLyricsStyle
+import dev.auralis.studio.ui.experience.shared.UnifiedPlayerShape
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -146,12 +154,19 @@ fun LastWaveSettingsScreen(
     onExportFullBackup: suspend () -> String,
     onRestoreBackupJson: suspend (String) -> Result<*>,
     onOpenPortability: () -> Unit,
+    onOpenDualDeck: (() -> Unit)? = null,
+    onOpenEqualizerAnd8D: (() -> Unit)? = null,
+    onOpenSignalPath: (() -> Unit)? = null,
+    onOpenStatsAndRewind: (() -> Unit)? = null,
+    deckBPlaying: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var searchQuery by remember { mutableStateOf("") }
     var showExperiencePicker by remember { mutableStateOf(false) }
+    var showCustomizationSheet by remember { mutableStateOf(false) }
+    var showFeaturesHub by remember { mutableStateOf(false) }
     var showDiagnostics by remember { mutableStateOf(false) }
     var showSnake by remember { mutableStateOf(false) }
     var showRestoreDialog by remember { mutableStateOf(false) }
@@ -244,6 +259,18 @@ fun LastWaveSettingsScreen(
                         icon = Icons.Rounded.Style,
                     ) {
                         SettingsActionRow(
+                            title = "Unified Customization Studio",
+                            subtitle = "Player shapes (Vinyl/Cassette/Ring/Arc), 9 seekbars, shaders, lyrics & dynamic colors",
+                            onClick = { showCustomizationSheet = true },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        SettingsActionRow(
+                            title = "Unified Features Hub",
+                            subtitle = "Dual-Deck DJ Mix, 8D Spatial Studio, Signal Path, Rewind & Diagnostics",
+                            onClick = { showFeaturesHub = true },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                        SettingsActionRow(
                             title = "Switch App Experience",
                             subtitle = "Current: ${selectedExperience.title} · Switch to Lyrune, BitChord, or Cubic",
                             onClick = { showExperiencePicker = true },
@@ -276,6 +303,22 @@ fun LastWaveSettingsScreen(
                         title = SettingsCategory.APPEARANCE.title,
                         icon = Icons.Rounded.Palette,
                     ) {
+                        SettingsToggleRow(
+                            title = "Dynamic Album Art Colors",
+                            subtitle = "Extract vibrant accent palette from current track artwork",
+                            checked = themeSettings.style == ThemeStyle.DYNAMIC_ART,
+                            onCheckedChange = { enabled ->
+                                onUpdateTheme(
+                                    themeSettings.copy(
+                                        style = if (enabled) ThemeStyle.DYNAMIC_ART else ThemeStyle.GLASS,
+                                    ),
+                                )
+                                if (enabled) {
+                                    onSelectAccentPreset(LastWaveAccentPreset.DYNAMIC)
+                                }
+                            },
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                         SettingsToggleRow(
                             title = "LastWave Signature Palette",
                             subtitle = "Deep teal #01181B + Volt Lime #C9FB00 (off = Obsidian #0C0C0E)",
@@ -391,7 +434,14 @@ fun LastWaveSettingsScreen(
                             LastWaveSeekbarStyle.entries.forEach { st ->
                                 FilterChip(
                                     selected = uiPrefs.lastwaveSeekbarStyle == st,
-                                    onClick = { onUpdateUiPrefs { it.copy(lastwaveSeekbarStyle = st) } },
+                                    onClick = {
+                                        val mappedName = when (st) {
+                                            LastWaveSeekbarStyle.DEFAULT -> SeekbarStyle.ThinCapsule.name
+                                            LastWaveSeekbarStyle.WAVY -> SeekbarStyle.WavyRolling.name
+                                            LastWaveSeekbarStyle.WAVEFORM -> SeekbarStyle.LiquidWaveform.name
+                                        }
+                                        onUpdateUiPrefs { it.withUnifiedSeekbar(mappedName).copy(lastwaveSeekbarStyle = st) }
+                                    },
                                     label = { Text(st.name) },
                                 )
                             }
@@ -401,7 +451,10 @@ fun LastWaveSettingsScreen(
                             BackdropShaderStyle.entries.forEach { st ->
                                 FilterChip(
                                     selected = shaderStyle == st,
-                                    onClick = { onChangeShaderStyle(st) },
+                                    onClick = {
+                                        onChangeShaderStyle(st)
+                                        onUpdateUiPrefs { it.withUnifiedBackdrop(st.name) }
+                                    },
                                     label = { Text(st.label) },
                                 )
                             }
@@ -411,7 +464,7 @@ fun LastWaveSettingsScreen(
                             LastWaveLyricsStyle.entries.forEach { st ->
                                 FilterChip(
                                     selected = uiPrefs.lastwaveLyricsStyle == st,
-                                    onClick = { onUpdateUiPrefs { it.copy(lastwaveLyricsStyle = st) } },
+                                    onClick = { onUpdateUiPrefs { it.withUnifiedLyrics(st) } },
                                     label = { Text(st.name) },
                                 )
                             }
@@ -610,6 +663,84 @@ fun LastWaveSettingsScreen(
                 onSwitchExperience(AppExperience.fromId(selectedId))
             },
             onDismiss = { showExperiencePicker = false },
+        )
+    }
+
+    if (showCustomizationSheet) {
+        val customState = UnifiedCustomizationState(
+            activeExperienceId = selectedExperience.name,
+            playerShape = UnifiedPlayerShape.entries.firstOrNull { it.id == uiPrefs.playerSurfaceMode.name }
+                ?: UnifiedPlayerShape.STANDARD,
+            seekbarStyle = SeekbarStyle.entries.firstOrNull { it.name.equals(uiPrefs.seekbarStyle, ignoreCase = true) }
+                ?: SeekbarStyle.WavyRolling,
+            lyricsStyle = UnifiedLyricsStyle.entries.firstOrNull { it.id == uiPrefs.lyricsStyle.name }
+                ?: UnifiedLyricsStyle.FLOW,
+            lyricsFontScale = uiPrefs.lyricsFontScale,
+            backdropShader = BackdropShaderStyle.entries.firstOrNull { it.name.equals(uiPrefs.backdropStyle, ignoreCase = true) }
+                ?: shaderStyle,
+            appearanceMode = themeSettings.appearance,
+            dynamicAlbumArtColors = themeSettings.style == ThemeStyle.DYNAMIC_ART,
+            accentColorArgb = themeSettings.accentArgb,
+            cornerStyle = themeSettings.cornerStyle,
+        )
+        UnifiedCustomizationSheet(
+            state = customState,
+            onStateChange = { updated ->
+                val nextSurface = PlayerSurfaceMode.entries.firstOrNull { it.name == updated.playerShape.id }
+                    ?: PlayerSurfaceMode.STANDARD
+                val nextLyrics = LastWaveLyricsStyle.entries.firstOrNull { it.name == updated.lyricsStyle.id }
+                    ?: LastWaveLyricsStyle.FLOW
+                onUpdateUiPrefs { prefs ->
+                    prefs.withUnifiedSurface(nextSurface)
+                        .withUnifiedSeekbar(updated.seekbarStyle.name)
+                        .withUnifiedLyrics(nextLyrics)
+                        .withUnifiedBackdrop(updated.backdropShader.name)
+                        .copy(lyricsFontScale = updated.lyricsFontScale)
+                }
+                if (updated.backdropShader != shaderStyle) {
+                    onChangeShaderStyle(updated.backdropShader)
+                }
+                val nextPreset = if (updated.dynamicAlbumArtColors) {
+                    LastWaveAccentPreset.DYNAMIC
+                } else {
+                    LastWaveAccentPreset.fromAccentArgb(updated.accentColorArgb, isSignature = false)
+                }
+                onSelectAccentPreset(nextPreset)
+                onUpdateTheme(
+                    themeSettings.copy(
+                        appearance = updated.appearanceMode,
+                        style = if (updated.dynamicAlbumArtColors) ThemeStyle.DYNAMIC_ART else ThemeStyle.GLASS,
+                        accentArgb = updated.accentColorArgb,
+                        cornerStyle = updated.cornerStyle,
+                    ),
+                )
+            },
+            onApplyExperienceRestart = { selectedId ->
+                showCustomizationSheet = false
+                onSwitchExperience(AppExperience.fromId(selectedId))
+            },
+            onOpenExperiencePicker = {
+                showCustomizationSheet = false
+                showExperiencePicker = true
+            },
+            onDismiss = { showCustomizationSheet = false },
+        )
+    }
+
+    if (showFeaturesHub) {
+        UnifiedFeaturesHubDialog(
+            onOpenDualDeck = onOpenDualDeck?.let { cb -> { showFeaturesHub = false; cb() } },
+            onOpenEqualizerAnd8D = onOpenEqualizerAnd8D?.let { cb -> { showFeaturesHub = false; cb() } },
+            onOpenSignalPath = onOpenSignalPath?.let { cb -> { showFeaturesHub = false; cb() } },
+            onOpenStatsAndRewind = onOpenStatsAndRewind?.let { cb -> { showFeaturesHub = false; cb() } },
+            onOpenPlaylistPortability = { showFeaturesHub = false; onOpenPortability() },
+            onOpenSnakeMiniGame = { showFeaturesHub = false; showSnake = true },
+            onOpenRescueDiagnostics = { showFeaturesHub = false; showDiagnostics = true },
+            onOpenCustomization = { showFeaturesHub = false; showCustomizationSheet = true },
+            activeExperienceTitle = selectedExperience.title,
+            eightDActive = dspState.eightDEnabled,
+            deckBPlaying = deckBPlaying,
+            onDismiss = { showFeaturesHub = false },
         )
     }
 

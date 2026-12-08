@@ -40,6 +40,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Comment
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Equalizer
@@ -119,6 +121,8 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import coil.compose.AsyncImage
+import dev.auralis.studio.audio.DualDeckRuntimeState
+import dev.auralis.studio.core.model.AppExperience
 import dev.auralis.studio.core.model.AudioDspState
 import dev.auralis.studio.core.model.AudioSignalPathStage
 import dev.auralis.studio.core.model.ExperienceUiPreferences
@@ -126,14 +130,19 @@ import dev.auralis.studio.core.model.LastWaveLyricsStyle
 import dev.auralis.studio.core.model.LastWaveSeekbarStyle
 import dev.auralis.studio.core.model.LyricsLine
 import dev.auralis.studio.core.model.LyricsUiState
+import dev.auralis.studio.core.model.PlayerSurfaceMode
 import dev.auralis.studio.core.model.SyncedLyrics
+import dev.auralis.studio.core.model.ThemeSettings
+import dev.auralis.studio.core.model.ThemeStyle
 import dev.auralis.studio.core.model.Track
 import dev.auralis.studio.core.model.VideoCommentItem
 import dev.auralis.studio.lyrics.LrclibTrack
+import dev.auralis.studio.online.CanonicalRecording
 import dev.auralis.studio.playback.PlaybackUiState
 import dev.auralis.studio.ui.experience.shared.AnimatedShaderBackground
 import dev.auralis.studio.ui.experience.shared.ArtworkVisualPalette
 import dev.auralis.studio.ui.experience.shared.BackdropShaderStyle
+import dev.auralis.studio.ui.experience.shared.CassetteTapeSurface
 import dev.auralis.studio.ui.experience.shared.DjDeckState
 import dev.auralis.studio.ui.experience.shared.DualDeckMixSheet
 import dev.auralis.studio.ui.experience.shared.DualDeckMixState
@@ -144,10 +153,17 @@ import dev.auralis.studio.ui.experience.shared.ExperienceSeekbar
 import dev.auralis.studio.ui.experience.shared.LyricsEditorDialog
 import dev.auralis.studio.ui.experience.shared.LyricsShareCardDialog
 import dev.auralis.studio.ui.experience.shared.ReverbPresetOption
+import dev.auralis.studio.ui.experience.shared.RingProgressSurface
 import dev.auralis.studio.ui.experience.shared.SeekbarStyle
 import dev.auralis.studio.ui.experience.shared.SignalPathDialog
 import dev.auralis.studio.ui.experience.shared.SignalPathSnapshot
 import dev.auralis.studio.ui.experience.shared.SignalVerdict
+import dev.auralis.studio.ui.experience.shared.UnifiedCustomizationSheet
+import dev.auralis.studio.ui.experience.shared.UnifiedCustomizationState
+import dev.auralis.studio.ui.experience.shared.UnifiedFeaturesHubDialog
+import dev.auralis.studio.ui.experience.shared.UnifiedLyricsStyle
+import dev.auralis.studio.ui.experience.shared.UnifiedPlayerShape
+import dev.auralis.studio.ui.experience.shared.VinylTurntableSurface
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -164,9 +180,14 @@ fun LastWavePlayerHost(
     artworkPalette: ArtworkVisualPalette,
     isLiked: Boolean,
     uiPrefs: ExperienceUiPreferences,
+    themeSettings: ThemeSettings,
+    selectedExperience: AppExperience,
     shaderStyle: BackdropShaderStyle,
     audioDspState: AudioDspState,
     signalStages: List<AudioSignalPathStage>,
+    dualDeckRuntimeState: DualDeckRuntimeState,
+    availableTracks: List<Track>,
+    onlineTracks: List<CanonicalRecording>,
     lyricsState: LyricsUiState,
     lyricsCandidates: List<LrclibTrack>,
     isSearchingLyricsCandidates: Boolean,
@@ -183,8 +204,22 @@ fun LastWavePlayerHost(
     onToggleShuffle: () -> Unit,
     onCycleRepeat: () -> Unit,
     onUpdateUiPrefs: ((ExperienceUiPreferences) -> ExperienceUiPreferences) -> Unit,
+    onUpdateTheme: (ThemeSettings) -> Unit,
+    onSwitchExperience: (AppExperience) -> Unit,
+    onOpenExperiencePicker: () -> Unit,
     onChangeShaderStyle: (BackdropShaderStyle) -> Unit,
     onUpdateDspState: (AudioDspState) -> Unit,
+    onUpdateEightDEnabled: (Boolean) -> Unit,
+    onUpdateEightDSpeed: (Float) -> Unit,
+    onUpdateEightDDepth: (Float) -> Unit,
+    onUpdateEightDRoomWarmth: (Float) -> Unit,
+    onLoadDualDeckBTrack: (Track) -> Unit,
+    onLoadDualDeckBOnlineTrack: (CanonicalRecording) -> Unit,
+    onToggleDualDeckBPlay: () -> Unit,
+    onSeekDualDeckB: (Float) -> Unit,
+    onSetDualDeckCrossfader: (Float) -> Unit,
+    onSetDualDeckVolumes: (Float, Float) -> Unit,
+    onStopDualDeckB: () -> Unit,
     onStartSleepTimer: (Int) -> Unit,
     onEndOfTrackSleepTimer: () -> Unit,
     onCancelSleepTimer: () -> Unit,
@@ -217,6 +252,8 @@ fun LastWavePlayerHost(
     var showCommentsDialog by remember { mutableStateOf(false) }
     var showLyricsSourceDialog by remember { mutableStateOf(false) }
     var showShaderPicker by remember { mutableStateOf(false) }
+    var showCustomizationSheet by remember { mutableStateOf(false) }
+    var showFeaturesHub by remember { mutableStateOf(false) }
 
     // Double-tap visual feedback overlays
     var doubleTapHint by remember { mutableStateOf<String?>(null) }
@@ -257,6 +294,10 @@ fun LastWavePlayerHost(
             skipSilence = audioDspState.skipSilenceEnabled,
             sleepTimerMinutes = sleepTimerRemainingMs?.let { ((it + 59_999L) / 60_000L).toInt().coerceAtLeast(1) },
             sleepAfterCurrentTrack = audioDspState.sleepAfterCurrentTrack,
+            eightDEnabled = audioDspState.eightDEnabled,
+            eightDSpeedHz = audioDspState.eightDSpeed,
+            eightDDepth = audioDspState.eightDDepth,
+            eightDRoomWarmth = audioDspState.eightDRoomWarmth,
         )
     }
 
@@ -286,30 +327,49 @@ fun LastWavePlayerHost(
         )
     }
 
-    var dualDeckState by remember(track) {
-        mutableStateOf(
-            DualDeckMixState(
-                deckA = DjDeckState(
-                    label = "DECK A",
-                    title = track?.title ?: "Active Track",
-                    artist = track?.artist ?: "LastWave",
-                    artworkUri = track?.artworkUri,
-                    bpm = 124f,
-                    progress = currentProgress,
-                    isPlaying = playbackState.isPlaying,
-                ),
-                deckB = DjDeckState(
-                    label = "DECK B",
-                    title = playbackState.queue.getOrNull(playbackState.currentIndex + 1)?.mediaMetadata?.title?.toString()
-                        ?: "Up Next Mix",
-                    artist = playbackState.queue.getOrNull(playbackState.currentIndex + 1)?.mediaMetadata?.artist?.toString()
-                        ?: "AutoMix",
-                    bpm = 124f,
-                    progress = 0.15f,
-                    isPlaying = audioDspState.automixEnabled,
-                ),
+    val liveDualDeckState = remember(dualDeckRuntimeState, track, playbackState.isPlaying, currentProgress, positionMs, durationMs) {
+        val deckBDur = dualDeckRuntimeState.deckBDurationMs.coerceAtLeast(1L)
+        val deckBProg = if (dualDeckRuntimeState.deckBDurationMs > 0L) {
+            (dualDeckRuntimeState.deckBPositionMs.toFloat() / deckBDur.toFloat()).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        DualDeckMixState(
+            deckA = DjDeckState(
+                label = "DECK A",
+                title = dualDeckRuntimeState.deckATitle.ifBlank { track?.title ?: "Active Track" },
+                artist = dualDeckRuntimeState.deckAArtist.ifBlank { track?.artist ?: "LastWave" },
+                artworkUri = dualDeckRuntimeState.deckAArtworkUri ?: track?.artworkUri,
+                bpm = 124f,
+                progress = currentProgress,
+                isPlaying = playbackState.isPlaying,
+                volume = dualDeckRuntimeState.deckAVolume,
+                positionMs = positionMs,
+                durationMs = durationMs,
             ),
+            deckB = DjDeckState(
+                label = "DECK B",
+                title = dualDeckRuntimeState.deckBTitle.ifBlank { "Select Deck B Track" },
+                artist = dualDeckRuntimeState.deckBArtist.ifBlank { "Tap below to load a track" },
+                artworkUri = dualDeckRuntimeState.deckBArtworkUri,
+                bpm = 124f,
+                progress = deckBProg,
+                isPlaying = dualDeckRuntimeState.deckBPlaying,
+                volume = dualDeckRuntimeState.deckBVolume,
+                positionMs = dualDeckRuntimeState.deckBPositionMs,
+                durationMs = dualDeckRuntimeState.deckBDurationMs,
+            ),
+            crossfader = dualDeckRuntimeState.crossfader,
+            deckBLoading = dualDeckRuntimeState.deckBLoading,
+            deckBError = dualDeckRuntimeState.deckBError,
+            deckAVolume = dualDeckRuntimeState.deckAVolume,
+            deckBVolume = dualDeckRuntimeState.deckBVolume,
         )
+    }
+
+    val resolvedBackdropStyle = remember(uiPrefs.backdropStyle, shaderStyle) {
+        BackdropShaderStyle.entries.firstOrNull { it.name.equals(uiPrefs.backdropStyle, ignoreCase = true) }
+            ?: shaderStyle
     }
 
     Box(
@@ -333,7 +393,7 @@ fun LastWavePlayerHost(
             .graphicsLayer { translationY = verticalDrag * 0.4f },
     ) {
         AnimatedShaderBackground(
-            style = shaderStyle,
+            style = resolvedBackdropStyle,
             artworkUri = track?.artworkUri,
             palette = artworkPalette,
             isPlaying = playbackState.isPlaying,
@@ -372,6 +432,9 @@ fun LastWavePlayerHost(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { showFeaturesHub = true }) {
+                        Icon(Icons.Rounded.DashboardCustomize, contentDescription = "Studio Features Hub", tint = Color.White, modifier = Modifier.size(20.dp))
+                    }
                     IconButton(onClick = { showShaderPicker = !showShaderPicker }) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = "Backdrop Shader", tint = Color.White, modifier = Modifier.size(21.dp))
                     }
@@ -389,8 +452,11 @@ fun LastWavePlayerHost(
                 ) {
                     BackdropShaderStyle.entries.forEach { st ->
                         FilterChip(
-                            selected = shaderStyle == st,
-                            onClick = { onChangeShaderStyle(st) },
+                            selected = resolvedBackdropStyle == st,
+                            onClick = {
+                                onChangeShaderStyle(st)
+                                onUpdateUiPrefs { it.withUnifiedBackdrop(st.name) }
+                            },
                             label = { Text(st.label, fontSize = 11.sp) },
                         )
                     }
@@ -413,7 +479,16 @@ fun LastWavePlayerHost(
                         PlayerPaneMode.ARTWORK -> {
                             PlayerArtworkStage(
                                 track = track,
+                                surfaceMode = uiPrefs.playerSurfaceMode,
+                                isPlaying = playbackState.isPlaying,
+                                progress = currentProgress,
+                                durationMs = durationMs,
+                                positionMs = positionMs,
+                                lyricsState = lyricsState,
+                                artworkPalette = artworkPalette,
                                 doubleTapHint = doubleTapHint,
+                                onTogglePlay = onPlayPause,
+                                onSeekFraction = { frac -> onSeekTo((frac * durationMs).toLong()) },
                                 onSwipeNext = onNext,
                                 onSwipePrevious = onPrevious,
                                 onDoubleTapSeekDelta = { deltaMs ->
@@ -434,9 +509,9 @@ fun LastWavePlayerHost(
                             ModernLyricsView(
                                 lyricsState = lyricsState,
                                 positionMs = positionMs,
-                                lyricsStyle = uiPrefs.lastwaveLyricsStyle,
+                                lyricsStyle = uiPrefs.lyricsStyle,
                                 fontScale = uiPrefs.lyricsFontScale,
-                                onStyleChange = { st -> onUpdateUiPrefs { it.copy(lastwaveLyricsStyle = st) } },
+                                onStyleChange = { st -> onUpdateUiPrefs { it.withUnifiedLyrics(st) } },
                                 onFontScaleChange = { sc -> onUpdateUiPrefs { it.copy(lyricsFontScale = sc) } },
                                 onSeekTo = onSeekTo,
                                 onRetry = onRetryLyrics,
@@ -524,20 +599,26 @@ fun LastWavePlayerHost(
                         onClick = { showSignalPath = true },
                     )
 
+                    val sharedSeekbarStyle = remember(uiPrefs.seekbarStyle, uiPrefs.lastwaveSeekbarStyle) {
+                        SeekbarStyle.entries.firstOrNull { it.name.equals(uiPrefs.seekbarStyle, ignoreCase = true) }
+                            ?: when (uiPrefs.lastwaveSeekbarStyle) {
+                                LastWaveSeekbarStyle.DEFAULT -> SeekbarStyle.ThinCapsule
+                                LastWaveSeekbarStyle.WAVY -> SeekbarStyle.WavyRolling
+                                LastWaveSeekbarStyle.WAVEFORM -> SeekbarStyle.LiquidWaveform
+                            }
+                    }
+
                     Surface(
                         onClick = {
-                            val next = when (uiPrefs.lastwaveSeekbarStyle) {
-                                LastWaveSeekbarStyle.DEFAULT -> LastWaveSeekbarStyle.WAVY
-                                LastWaveSeekbarStyle.WAVY -> LastWaveSeekbarStyle.WAVEFORM
-                                LastWaveSeekbarStyle.WAVEFORM -> LastWaveSeekbarStyle.DEFAULT
-                            }
-                            onUpdateUiPrefs { it.copy(lastwaveSeekbarStyle = next) }
+                            val styles = SeekbarStyle.entries
+                            val next = styles[(styles.indexOf(sharedSeekbarStyle) + 1) % styles.size]
+                            onUpdateUiPrefs { it.withUnifiedSeekbar(next.name) }
                         },
                         shape = CircleShape,
                         color = Color.White.copy(alpha = 0.14f),
                     ) {
                         Text(
-                            text = "Bar: ${uiPrefs.lastwaveSeekbarStyle.name}",
+                            text = "Bar: ${sharedSeekbarStyle.label}",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
@@ -546,11 +627,14 @@ fun LastWavePlayerHost(
                     }
                 }
 
-                // Switchable Seekbar (DEFAULT / WAVY / WAVEFORM)
-                val sharedSeekbarStyle = when (uiPrefs.lastwaveSeekbarStyle) {
-                    LastWaveSeekbarStyle.DEFAULT -> SeekbarStyle.ThinCapsule
-                    LastWaveSeekbarStyle.WAVY -> SeekbarStyle.WavyRolling
-                    LastWaveSeekbarStyle.WAVEFORM -> SeekbarStyle.LiquidWaveform
+                // Switchable Seekbar (all 9 unified SeekbarStyle variants)
+                val sharedSeekbarStyle = remember(uiPrefs.seekbarStyle, uiPrefs.lastwaveSeekbarStyle) {
+                    SeekbarStyle.entries.firstOrNull { it.name.equals(uiPrefs.seekbarStyle, ignoreCase = true) }
+                        ?: when (uiPrefs.lastwaveSeekbarStyle) {
+                            LastWaveSeekbarStyle.DEFAULT -> SeekbarStyle.ThinCapsule
+                            LastWaveSeekbarStyle.WAVY -> SeekbarStyle.WavyRolling
+                            LastWaveSeekbarStyle.WAVEFORM -> SeekbarStyle.LiquidWaveform
+                        }
                 }
                 ExperienceSeekbar(
                     style = sharedSeekbarStyle,
@@ -706,8 +790,24 @@ fun LastWavePlayerHost(
                         pitch = (1f + updated.pitchSemitones / 12f).coerceIn(0.5f, 2f),
                         crossfadeSeconds = updated.crossfadeSeconds.roundToInt().coerceIn(0, 15),
                         skipSilenceEnabled = updated.skipSilence,
+                        eightDEnabled = updated.eightDEnabled,
+                        eightDSpeed = updated.eightDSpeedHz,
+                        eightDDepth = updated.eightDDepth,
+                        eightDRoomWarmth = updated.eightDRoomWarmth,
                     ),
                 )
+                if (updated.eightDEnabled != audioDspState.eightDEnabled) {
+                    onUpdateEightDEnabled(updated.eightDEnabled)
+                }
+                if (updated.eightDSpeedHz != audioDspState.eightDSpeed) {
+                    onUpdateEightDSpeed(updated.eightDSpeedHz)
+                }
+                if (updated.eightDDepth != audioDspState.eightDDepth) {
+                    onUpdateEightDDepth(updated.eightDDepth)
+                }
+                if (updated.eightDRoomWarmth != audioDspState.eightDRoomWarmth) {
+                    onUpdateEightDRoomWarmth(updated.eightDRoomWarmth)
+                }
                 if (updated.sleepAfterCurrentTrack) {
                     onEndOfTrackSleepTimer()
                 } else if (updated.sleepTimerMinutes != eqControlState.sleepTimerMinutes) {
@@ -736,10 +836,89 @@ fun LastWavePlayerHost(
 
     if (showDualDeck) {
         DualDeckMixSheet(
-            state = dualDeckState,
-            onStateChange = { dualDeckState = it },
+            state = liveDualDeckState,
+            onStateChange = { },
             onToggleDeckAPlay = onPlayPause,
+            onToggleDeckBPlay = onToggleDualDeckBPlay,
+            availableTracks = availableTracks,
+            onlineTracks = onlineTracks,
+            onSelectDeckBTrack = onLoadDualDeckBTrack,
+            onSelectDeckBOnlineTrack = onLoadDualDeckBOnlineTrack,
+            onSeekDeckA = { frac -> onSeekTo((frac * durationMs).toLong()) },
+            onSeekDeckB = onSeekDualDeckB,
+            onDeckAVolumeChange = { v -> onSetDualDeckVolumes(v, dualDeckRuntimeState.deckBVolume) },
+            onDeckBVolumeChange = { v -> onSetDualDeckVolumes(dualDeckRuntimeState.deckAVolume, v) },
+            onCrossfaderChange = onSetDualDeckCrossfader,
+            onStopDeckB = onStopDualDeckB,
             onDismiss = { showDualDeck = false },
+        )
+    }
+
+    if (showFeaturesHub) {
+        UnifiedFeaturesHubDialog(
+            onOpenDualDeck = { showFeaturesHub = false; showDualDeck = true },
+            onOpenEqualizerAnd8D = { showFeaturesHub = false; showAudioControls = true },
+            onOpenSignalPath = { showFeaturesHub = false; showSignalPath = true },
+            onOpenLyricsEditorAndShare = { showFeaturesHub = false; showLyricsEditor = true },
+            onOpenCustomization = { showFeaturesHub = false; showCustomizationSheet = true },
+            activeExperienceTitle = selectedExperience.title,
+            eightDActive = audioDspState.eightDEnabled,
+            deckBPlaying = dualDeckRuntimeState.deckBPlaying,
+            onDismiss = { showFeaturesHub = false },
+        )
+    }
+
+    if (showCustomizationSheet) {
+        val customState = UnifiedCustomizationState(
+            activeExperienceId = selectedExperience.name,
+            playerShape = UnifiedPlayerShape.entries.firstOrNull { it.id == uiPrefs.playerSurfaceMode.name }
+                ?: UnifiedPlayerShape.STANDARD,
+            seekbarStyle = SeekbarStyle.entries.firstOrNull { it.name.equals(uiPrefs.seekbarStyle, ignoreCase = true) }
+                ?: SeekbarStyle.WavyRolling,
+            lyricsStyle = UnifiedLyricsStyle.entries.firstOrNull { it.id == uiPrefs.lyricsStyle.name }
+                ?: UnifiedLyricsStyle.FLOW,
+            lyricsFontScale = uiPrefs.lyricsFontScale,
+            backdropShader = resolvedBackdropStyle,
+            appearanceMode = themeSettings.appearance,
+            dynamicAlbumArtColors = themeSettings.style == ThemeStyle.DYNAMIC_ART,
+            accentColorArgb = themeSettings.accentArgb,
+            cornerStyle = themeSettings.cornerStyle,
+        )
+        UnifiedCustomizationSheet(
+            state = customState,
+            onStateChange = { updated ->
+                val nextSurface = PlayerSurfaceMode.entries.firstOrNull { it.name == updated.playerShape.id }
+                    ?: PlayerSurfaceMode.STANDARD
+                val nextLyrics = LastWaveLyricsStyle.entries.firstOrNull { it.name == updated.lyricsStyle.id }
+                    ?: LastWaveLyricsStyle.FLOW
+                onUpdateUiPrefs { prefs ->
+                    prefs.withUnifiedSurface(nextSurface)
+                        .withUnifiedSeekbar(updated.seekbarStyle.name)
+                        .withUnifiedLyrics(nextLyrics)
+                        .withUnifiedBackdrop(updated.backdropShader.name)
+                        .copy(lyricsFontScale = updated.lyricsFontScale)
+                }
+                if (updated.backdropShader != resolvedBackdropStyle) {
+                    onChangeShaderStyle(updated.backdropShader)
+                }
+                onUpdateTheme(
+                    themeSettings.copy(
+                        appearance = updated.appearanceMode,
+                        style = if (updated.dynamicAlbumArtColors) ThemeStyle.DYNAMIC_ART else ThemeStyle.GLASS,
+                        accentArgb = updated.accentColorArgb,
+                        cornerStyle = updated.cornerStyle,
+                    ),
+                )
+            },
+            onApplyExperienceRestart = { expId ->
+                showCustomizationSheet = false
+                onSwitchExperience(AppExperience.fromId(expId))
+            },
+            onOpenExperiencePicker = {
+                showCustomizationSheet = false
+                onOpenExperiencePicker()
+            },
+            onDismiss = { showCustomizationSheet = false },
         )
     }
 
@@ -836,7 +1015,16 @@ private fun PaneSwitchPill(
 @Composable
 private fun PlayerArtworkStage(
     track: Track?,
+    surfaceMode: PlayerSurfaceMode,
+    isPlaying: Boolean,
+    progress: Float,
+    durationMs: Long,
+    positionMs: Long,
+    lyricsState: LyricsUiState,
+    artworkPalette: ArtworkVisualPalette,
     doubleTapHint: String?,
+    onTogglePlay: () -> Unit,
+    onSeekFraction: (Float) -> Unit,
     onSwipeNext: () -> Unit,
     onSwipePrevious: () -> Unit,
     onDoubleTapSeekDelta: (Long) -> Unit,
@@ -847,13 +1035,14 @@ private fun PlayerArtworkStage(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(1f)
+            .then(
+                if (surfaceMode == PlayerSurfaceMode.SCROLLABLE) Modifier.fillMaxSize()
+                else Modifier.aspectRatio(1f),
+            )
             .padding(6.dp)
             .graphicsLayer { translationX = swipeX * 0.35f }
-            .shadow(22.dp, LastWaveShapes.Hero)
-            .clip(LastWaveShapes.Hero)
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-            .pointerInput(track?.uri) {
+            .pointerInput(track?.uri, surfaceMode) {
+                if (surfaceMode == PlayerSurfaceMode.RING || surfaceMode == PlayerSurfaceMode.LIQUID_ARC) return@pointerInput
                 detectHorizontalDragGestures(
                     onDragEnd = {
                         if (swipeX < -90f) onSwipeNext()
@@ -881,11 +1070,121 @@ private fun PlayerArtworkStage(
             },
         contentAlignment = Alignment.Center,
     ) {
-        TrackArtwork(
-            artworkUri = track?.artworkUri,
-            modifier = Modifier.fillMaxSize(),
-            shape = LastWaveShapes.Hero,
-        )
+        when (surfaceMode) {
+            PlayerSurfaceMode.VINYL -> {
+                VinylTurntableSurface(
+                    artworkUri = track?.artworkUri,
+                    isPlaying = isPlaying,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    onTogglePlay = onTogglePlay,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            PlayerSurfaceMode.CASSETTE -> {
+                CassetteTapeSurface(
+                    artworkUri = track?.artworkUri,
+                    progress = progress,
+                    isPlaying = isPlaying,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    positionLabel = formatDuration((progress * durationMs).toLong()),
+                    durationLabel = formatDuration(durationMs),
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            PlayerSurfaceMode.RING -> {
+                RingProgressSurface(
+                    artworkUri = track?.artworkUri,
+                    progress = progress,
+                    onSeek = onSeekFraction,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            PlayerSurfaceMode.LIQUID_ARC -> {
+                RingProgressSurface(
+                    artworkUri = track?.artworkUri,
+                    progress = progress,
+                    onSeek = onSeekFraction,
+                    ringStrokeWidth = 9.dp,
+                    rainbowColors = listOf(
+                        MaterialTheme.colorScheme.primary,
+                        MaterialTheme.colorScheme.secondary,
+                        artworkPalette.vibrant,
+                        MaterialTheme.colorScheme.tertiary,
+                    ),
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+
+            PlayerSurfaceMode.SCROLLABLE -> {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.76f)
+                            .aspectRatio(1f)
+                            .shadow(18.dp, LastWaveShapes.Hero)
+                            .clip(LastWaveShapes.Hero)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                    ) {
+                        TrackArtwork(
+                            artworkUri = track?.artworkUri,
+                            modifier = Modifier.fillMaxSize(),
+                            shape = LastWaveShapes.Hero,
+                        )
+                    }
+                    val previewLines = (lyricsState as? LyricsUiState.Found)?.lyrics?.lines.orEmpty()
+                    val activeIdx = (lyricsState as? LyricsUiState.Found)?.lyrics?.activeIndex(positionMs) ?: -1
+                    if (previewLines.isNotEmpty()) {
+                        Surface(
+                            shape = LastWaveShapes.Inner,
+                            color = Color.Black.copy(alpha = 0.34f),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                val start = (activeIdx - 1).coerceAtLeast(0)
+                                val end = (start + 4).coerceAtMost(previewLines.size)
+                                previewLines.subList(start, end).forEachIndexed { offset, line ->
+                                    val isCurrent = (start + offset) == activeIdx
+                                    Text(
+                                        text = line.text,
+                                        style = if (isCurrent) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+                                        fontWeight = if (isCurrent) FontWeight.Black else FontWeight.Medium,
+                                        color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.65f),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            PlayerSurfaceMode.STANDARD -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .shadow(22.dp, LastWaveShapes.Hero)
+                        .clip(LastWaveShapes.Hero)
+                        .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+                ) {
+                    TrackArtwork(
+                        artworkUri = track?.artworkUri,
+                        modifier = Modifier.fillMaxSize(),
+                        shape = LastWaveShapes.Hero,
+                    )
+                }
+            }
+        }
 
         AnimatedVisibility(
             visible = doubleTapHint != null,
@@ -1155,7 +1454,11 @@ fun ModernLyricsView(
                                         lineHeight = baseSize * 1.32f,
                                         fontWeight = if (isActive) FontWeight.Black else FontWeight.SemiBold,
                                         color = when {
-                                            isActive -> if (lyricsStyle == LastWaveLyricsStyle.FLOW) MaterialTheme.colorScheme.primary else Color.White
+                                            isActive -> when (lyricsStyle) {
+                                                LastWaveLyricsStyle.FLOW,
+                                                LastWaveLyricsStyle.SWEPT -> MaterialTheme.colorScheme.primary
+                                                else -> Color.White
+                                            }
                                             else -> Color.White.copy(alpha = 0.45f)
                                         },
                                     )

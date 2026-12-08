@@ -21,7 +21,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -44,6 +47,7 @@ import androidx.compose.material.icons.rounded.NewReleases
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Podcasts
 import androidx.compose.material.icons.rounded.Radio
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Tag
@@ -76,6 +80,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -106,6 +111,7 @@ fun LastWaveFeedScreen(
     homeLayout: HomeLayoutSettings,
     offlineRecommendations: List<Track>,
     onlineRecommendations: List<CanonicalRecording>,
+    isLoadingRecommendations: Boolean,
     smartPresets: List<SmartPlaylistPreset>,
     moodGenreCards: List<MoodGenreCard>,
     listeningStats: ListeningStatsSummary,
@@ -121,6 +127,7 @@ fun LastWaveFeedScreen(
     onPlaySmartPreset: (SmartPlaylistPreset, Boolean) -> Unit,
     onShuffleAll: (List<Track>) -> Unit,
     onToggleAutoplay: () -> Unit,
+    onRefreshOnlineRecommendations: () -> Unit,
     onSearchOnline: (String) -> Unit,
     onSearchPlaylists: (String) -> Unit,
     onTrackMore: (Track) -> Unit,
@@ -314,24 +321,115 @@ fun LastWaveFeedScreen(
             }
         }
 
-        // Online Discovery Recommendations Shelf (when available)
-        if (onlineRecommendations.isNotEmpty()) {
-            item {
-                SectionHeaderRow(
-                    title = "Community & Online Waves",
-                    actionLabel = "Explore",
-                    onAction = { showDiscoverModal = true },
-                )
-                Spacer(Modifier.height(10.dp))
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+        // Online Discovery / Recommended For You Shelf
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Recommended For You",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Black,
+                    )
+                    Text(
+                        text = "Online Discovery · Tap any track to stream",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(onlineRecommendations.take(12), key = { it.uiKey }) { rec ->
-                        OnlineRecordingCard(
-                            recording = rec,
-                            onPlay = { onPlayOnlineTrack(rec) },
-                            onDownload = { onDownloadOnlineTrack(rec) },
+                    if (isLoadingRecommendations) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary,
                         )
+                    } else {
+                        IconButton(onClick = onRefreshOnlineRecommendations) {
+                            Icon(
+                                Icons.Rounded.Refresh,
+                                contentDescription = "Refresh Online Recommendations",
+                                tint = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                    }
+                    TextButton(onClick = { showDiscoverModal = true }) {
+                        Text("Explore", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            when {
+                isLoadingRecommendations && onlineRecommendations.isEmpty() -> {
+                    Surface(
+                        shape = LastWaveShapes.Inner,
+                        color = tokens.surfaceContainer,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            Text(
+                                "Curating online discovery tracks...",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                onlineRecommendations.isEmpty() -> {
+                    Surface(
+                        onClick = onRefreshOnlineRecommendations,
+                        shape = LastWaveShapes.Inner,
+                        color = tokens.surfaceContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(0.5.dp, tokens.borderSubtle, LastWaveShapes.Inner),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Online Discovery",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                                Text(
+                                    "Tap Refresh to load personalized online tracks",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            FilledTonalButton(onClick = onRefreshOnlineRecommendations) {
+                                Text("Refresh")
+                            }
+                        }
+                    }
+                }
+                else -> {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        items(onlineRecommendations.take(15), key = { "rec_${it.uiKey}" }) { rec ->
+                            OnlineRecordingCard(
+                                recording = rec,
+                                onPlay = { onPlayOnlineTrack(rec) },
+                                onDownload = { onDownloadOnlineTrack(rec) },
+                            )
+                        }
                     }
                 }
             }
@@ -1159,6 +1257,8 @@ fun LastWaveSearchScreen(
                     }
                 },
                 singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { onCommitSearch(localQuery) }),
                 shape = CircleShape,
                 modifier = Modifier.weight(1f),
             )
@@ -1275,11 +1375,11 @@ fun LastWaveSearchScreen(
                     item {
                         Text("Online Streams (${onlineResults.size})", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.secondary)
                     }
-                    items(onlineResults, key = { "on_${it.uiKey}" }) { rec ->
+                    itemsIndexed(onlineResults, key = { idx, it -> "on_${idx}_${it.uiKey}" }) { _, rec ->
                         OnlineTrackRow(
                             recording = rec,
                             onPlay = {
-                                onCommitSearch(localQuery)
+                                if (localQuery.isNotBlank()) onCommitSearch(localQuery)
                                 onPlayOnline(rec)
                             },
                             onDownload = { onDownloadOnline(rec) },
