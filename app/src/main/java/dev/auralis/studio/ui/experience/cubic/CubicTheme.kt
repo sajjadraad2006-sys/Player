@@ -7,6 +7,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,6 +28,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -35,8 +37,11 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import dev.auralis.studio.core.model.AppearanceMode
 import dev.auralis.studio.core.model.CubicAnimatedShader
 import dev.auralis.studio.core.model.CubicSeekbarType
+import dev.auralis.studio.core.model.ThemeSettings
+import dev.auralis.studio.core.model.ThemeStyle
 import dev.auralis.studio.ui.experience.shared.BackdropShaderStyle
 import dev.auralis.studio.ui.experience.shared.SeekbarStyle
 import dev.auralis.studio.ui.experience.shared.rememberArtworkVisualPalette
@@ -258,21 +263,58 @@ private fun buildCubicTypography(text: Color, textSecondary: Color): Typography 
 fun CubicTheme(
     mode: CubicThemeMode,
     artworkUri: String?,
+    themeSettings: ThemeSettings? = null,
     content: @Composable () -> Unit,
 ) {
     val dynamicArtworkPalette = rememberArtworkVisualPalette(artworkUri)
-    val palette = when (mode) {
-        CubicThemeMode.SLATE_DARK -> CubicPalette.SlateDark
-        CubicThemeMode.LIGHT -> CubicPalette.Light
-        CubicThemeMode.PURE_BLACK -> CubicPalette.PureBlack
-        CubicThemeMode.MODERN_BLACK -> CubicPalette.ModernBlack
-        CubicThemeMode.DYNAMIC_ART -> CubicPalette.SlateDark.copy(
-            background0 = dynamicArtworkPalette.darkBackdrop,
-            background1 = dynamicArtworkPalette.muted.copy(alpha = 0.34f).compositeOverSafe(Color(0xFF16171D)),
-            background2 = dynamicArtworkPalette.dominant.copy(alpha = 0.28f).compositeOverSafe(Color(0xFF222430)),
+    val systemDark = isSystemInDarkTheme()
+    val useDynamicColors = themeSettings?.style == ThemeStyle.DYNAMIC_ART || mode == CubicThemeMode.DYNAMIC_ART
+    val basePalette = if (themeSettings != null) {
+        val isDarkAppearance = when (themeSettings.appearance) {
+            AppearanceMode.SYSTEM -> systemDark
+            AppearanceMode.LIGHT -> false
+            AppearanceMode.DARK, AppearanceMode.AMOLED -> true
+        }
+        when {
+            themeSettings.appearance == AppearanceMode.AMOLED -> {
+                if (mode == CubicThemeMode.PURE_BLACK) CubicPalette.PureBlack else CubicPalette.ModernBlack
+            }
+            !isDarkAppearance -> CubicPalette.Light
+            else -> CubicPalette.SlateDark
+        }
+    } else {
+        when (mode) {
+            CubicThemeMode.SLATE_DARK -> CubicPalette.SlateDark
+            CubicThemeMode.LIGHT -> CubicPalette.Light
+            CubicThemeMode.PURE_BLACK -> CubicPalette.PureBlack
+            CubicThemeMode.MODERN_BLACK -> CubicPalette.ModernBlack
+            CubicThemeMode.DYNAMIC_ART -> CubicPalette.SlateDark
+        }
+    }
+
+    val palette = when {
+        useDynamicColors && basePalette.isDark -> basePalette.copy(
+            background0 = if (basePalette.isPitchBlack) Color.Black else dynamicArtworkPalette.darkBackdrop,
+            background1 = if (basePalette.isPitchBlack) Color(0xFF0A0A0D) else dynamicArtworkPalette.muted.copy(alpha = 0.34f).compositeOverSafe(Color(0xFF16171D)),
+            background2 = dynamicArtworkPalette.dominant.copy(alpha = 0.28f).compositeOverSafe(if (basePalette.isPitchBlack) Color(0xFF141418) else Color(0xFF222430)),
             accent = dynamicArtworkPalette.vibrant,
             onAccent = dynamicArtworkPalette.onVibrant,
         )
+        useDynamicColors && !basePalette.isDark -> basePalette.copy(
+            background1 = dynamicArtworkPalette.vibrant.copy(alpha = 0.06f).compositeOverSafe(basePalette.background1),
+            background2 = dynamicArtworkPalette.dominant.copy(alpha = 0.12f).compositeOverSafe(basePalette.background2),
+            accent = dynamicArtworkPalette.vibrant,
+            onAccent = dynamicArtworkPalette.onVibrant,
+        )
+        themeSettings != null && themeSettings.accentArgb != 0L -> {
+            val customAccent = Color(themeSettings.accentArgb)
+            val customOnAccent = if (customAccent.luminance() > 0.52f) Color(0xFF121318) else Color.White
+            basePalette.copy(
+                accent = customAccent,
+                onAccent = customOnAccent,
+            )
+        }
+        else -> basePalette
     }
 
     val colorScheme = if (palette.isDark) {

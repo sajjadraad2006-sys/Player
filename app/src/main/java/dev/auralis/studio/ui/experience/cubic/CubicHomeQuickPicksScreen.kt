@@ -28,7 +28,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyHorizontalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -43,11 +45,13 @@ import androidx.compose.material.icons.rounded.ImportExport
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -103,9 +107,11 @@ fun CubicHomeQuickPicksScreen(
     moodGenreCards: List<MoodGenreCard>,
     offlineRecommendations: List<Track>,
     onlineRecommendations: List<CanonicalRecording>,
+    isLoadingRecommendations: Boolean = false,
     currentTrack: Track?,
     onPlayTrack: (Track, List<Track>) -> Unit,
     onPlayOnlineTrack: (CanonicalRecording) -> Unit,
+    onRefreshOnlineRecommendations: () -> Unit = {},
     onToggleFavorite: (String) -> Unit,
     onPlaySmartPlaylist: (SmartPlaylistPreset, Boolean) -> Unit,
     onSelectMoodCard: (MoodGenreCard) -> Unit,
@@ -303,17 +309,150 @@ fun CubicHomeQuickPicksScreen(
             }
         }
 
-        // 4. Online For You (when available)
-        if (onlineRecommendations.isNotEmpty()) {
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Radio & Fresh Picks", style = MaterialTheme.typography.titleLarge, color = palette.text)
+        // 4. Online Quick Picks / Recommended For You (3-row horizontal shelf & featured row)
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .cubicSectionCard(20.dp)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Online Quick Picks", style = MaterialTheme.typography.titleLarge, color = palette.text)
+                        Text(
+                            text = if (isLoadingRecommendations) {
+                                "Refreshing personalized online picks..."
+                            } else {
+                                "Recommended For You · ${onlineRecommendations.size} tracks"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = palette.textSecondary,
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (isLoadingRecommendations) {
+                            CircularProgressIndicator(
+                                color = palette.accent,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onRefreshOnlineRecommendations,
+                            enabled = !isLoadingRecommendations,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp), tint = palette.accent)
+                            Spacer(Modifier.width(4.dp))
+                            Text("Refresh", style = MaterialTheme.typography.labelMedium, color = palette.accent)
+                        }
+                    }
+                }
+
+                if (onlineRecommendations.isEmpty()) {
+                    if (!isLoadingRecommendations) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Tap Refresh to load online recommendations.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = palette.textSecondary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Button(
+                                onClick = onRefreshOnlineRecommendations,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.accent,
+                                    contentColor = palette.onAccent,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("Load", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                } else {
+                    LazyHorizontalGrid(
+                        rows = GridCells.Fixed(3),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(210.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        itemsIndexed(
+                            items = onlineRecommendations.take(24),
+                            key = { idx, rec -> "${rec.recordingIdentity}_$idx" },
+                        ) { _, rec ->
+                            Row(
+                                modifier = Modifier
+                                    .width(256.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(palette.background2.copy(alpha = 0.55f))
+                                    .clickable { onPlayOnlineTrack(rec) }
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                CubicThumbnail(
+                                    artworkUri = rec.artworkUrl,
+                                    contentDescription = rec.title,
+                                    size = 48.dp,
+                                    cornerRadius = 12.dp,
+                                )
+                                Spacer(Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = rec.title.ifBlank { "Untitled" },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = palette.text,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = rec.artist.ifBlank { "Online Pick" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Play Online Pick",
+                                    tint = palette.accent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Radio & Fresh Picks",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = palette.textSecondary,
+                    )
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(onlineRecommendations.take(12), key = { it.recordingIdentity }) { rec ->
+                        itemsIndexed(
+                            items = onlineRecommendations.take(12),
+                            key = { idx, rec -> "card_${rec.recordingIdentity}_$idx" },
+                        ) { _, rec ->
                             Column(
                                 modifier = Modifier
                                     .width(136.dp)
-                                    .cubicSectionCard(16.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(palette.background2.copy(alpha = 0.45f))
                                     .clickable { onPlayOnlineTrack(rec) }
                                     .padding(10.dp),
                             ) {

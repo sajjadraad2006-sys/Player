@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Folder
@@ -120,6 +121,9 @@ fun CubicSettingsScreen(
     onOpenRescueDiagnostics: () -> Unit,
     onOpenSnakeGame: () -> Unit,
     onOpenRewind: () -> Unit,
+    onOpenCustomization: (() -> Unit)? = null,
+    onOpenFeaturesHub: (() -> Unit)? = null,
+    onOpenDualDeck: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalCubicPalette.current
@@ -182,6 +186,16 @@ fun CubicSettingsScreen(
                                     Text("Switch", fontWeight = FontWeight.Bold)
                                 }
                             }
+                            if (onOpenFeaturesHub != null) {
+                                OutlinedButton(
+                                    onClick = onOpenFeaturesHub,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(Icons.Rounded.DashboardCustomize, null, tint = palette.accent, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Open Unified Studio Features Hub", fontWeight = FontWeight.SemiBold)
+                                }
+                            }
                         }
                     }
                     item {
@@ -214,6 +228,26 @@ fun CubicSettingsScreen(
                 }
 
                 CubicSettingsCategory.APPEARANCE -> {
+                    if (onOpenCustomization != null) {
+                        item {
+                            CubicSettingsSectionCard(title = "Unified Studio Customization") {
+                                Text(
+                                    text = "Customize theme appearance, dynamic album art colors, accent color, player shape, seekbar, lyrics style, and animated shaders.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = palette.textSecondary,
+                                )
+                                Button(
+                                    onClick = onOpenCustomization,
+                                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(Icons.Rounded.Palette, null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Open Studio Customization", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
                     item {
                         CubicSettingsSectionCard(title = "Cubic Theme Palettes") {
                             CubicThemeMode.entries.forEach { mode ->
@@ -338,7 +372,7 @@ fun CubicSettingsScreen(
                         }
                     }
                     item {
-                        CubicSettingsSectionCard(title = "DSP, Speed, Pitch & Equalizer") {
+                        CubicSettingsSectionCard(title = "DSP, 8D Audio, Dual-Deck & Equalizer") {
                             Button(
                                 onClick = onOpenEqualizer,
                                 colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
@@ -346,7 +380,17 @@ fun CubicSettingsScreen(
                             ) {
                                 Icon(Icons.Rounded.Equalizer, null)
                                 Spacer(Modifier.width(8.dp))
-                                Text("Open Equalizer & Signal Studio", fontWeight = FontWeight.Bold)
+                                Text("Open Equalizer & 8D Spatial Studio", fontWeight = FontWeight.Bold)
+                            }
+                            if (onOpenDualDeck != null) {
+                                OutlinedButton(
+                                    onClick = onOpenDualDeck,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(Icons.Rounded.Equalizer, null, tint = palette.accent)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Open Dual-Deck DJ Mix Console", fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }

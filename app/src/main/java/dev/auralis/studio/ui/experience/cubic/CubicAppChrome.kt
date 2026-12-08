@@ -43,13 +43,17 @@ import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DashboardCustomize
+import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.ImportExport
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -118,6 +122,7 @@ fun CubicAppHeader(
     onOpenDrawer: () -> Unit,
     onTriggerSnakeGame: () -> Unit,
     onOpenRescueDiagnostics: () -> Unit,
+    onOpenFeaturesHub: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LocalCubicPalette.current
@@ -230,6 +235,16 @@ fun CubicAppHeader(
                         imageVector = Icons.Rounded.Search,
                         contentDescription = "Search",
                         tint = palette.text,
+                    )
+                }
+            }
+
+            if (onOpenFeaturesHub != null) {
+                IconButton(onClick = onOpenFeaturesHub) {
+                    Icon(
+                        imageVector = Icons.Rounded.DashboardCustomize,
+                        contentDescription = "Studio Features Hub",
+                        tint = palette.accent,
                     )
                 }
             }
@@ -532,6 +547,12 @@ fun CubicHamburgerDrawer(
     onOpenRescueDiagnostics: () -> Unit,
     onOpenExperienceSwitcher: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenFeaturesHub: (() -> Unit)? = null,
+    onOpenCustomization: (() -> Unit)? = null,
+    onOpenDualDeck: (() -> Unit)? = null,
+    onOpenEqualizer: (() -> Unit)? = null,
+    eightDActive: Boolean = false,
+    deckBPlaying: Boolean = false,
 ) {
     val palette = LocalCubicPalette.current
     Box(modifier = Modifier.fillMaxSize()) {
@@ -613,6 +634,39 @@ fun CubicHamburgerDrawer(
                 }
 
                 HorizontalDivider(color = palette.background3.copy(alpha = 0.4f))
+
+                if (onOpenFeaturesHub != null) {
+                    DrawerNavItem(Icons.Rounded.DashboardCustomize, "Studio Features Hub", palette.accent) {
+                        onDismiss()
+                        onOpenFeaturesHub()
+                    }
+                }
+                if (onOpenCustomization != null) {
+                    DrawerNavItem(Icons.Rounded.Palette, "Studio Customization", palette.accent) {
+                        onDismiss()
+                        onOpenCustomization()
+                    }
+                }
+                if (onOpenDualDeck != null) {
+                    DrawerNavItem(
+                        Icons.Rounded.Equalizer,
+                        if (deckBPlaying) "Dual-Deck DJ Mix · LIVE" else "Dual-Deck DJ Mix",
+                        if (deckBPlaying) Color(0xFFEC4899) else palette.text,
+                    ) {
+                        onDismiss()
+                        onOpenDualDeck()
+                    }
+                }
+                if (onOpenEqualizer != null) {
+                    DrawerNavItem(
+                        Icons.Rounded.Headphones,
+                        if (eightDActive) "8D Spatial & Equalizer · ON" else "8D Spatial & Equalizer",
+                        if (eightDActive) Color(0xFF38BDF8) else palette.text,
+                    ) {
+                        onDismiss()
+                        onOpenEqualizer()
+                    }
+                }
 
                 DrawerNavItem(Icons.Rounded.SwapHoriz, "Switch App Experience", palette.accent) {
                     onDismiss()

@@ -32,7 +32,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -409,7 +411,10 @@ fun CubicSearchScreen(
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            items(filteredOnline, key = { it.recordingIdentity }) { rec ->
+                            itemsIndexed(
+                                items = filteredOnline,
+                                key = { idx, rec -> "grid_online_${rec.recordingIdentity}_$idx" },
+                            ) { _, rec ->
                                 Column(
                                     modifier = Modifier
                                         .cubicSectionCard(16.dp)
@@ -431,7 +436,10 @@ fun CubicSearchScreen(
                             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 120.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            items(filteredOnline, key = { it.recordingIdentity }) { rec ->
+                            itemsIndexed(
+                                items = filteredOnline,
+                                key = { idx, rec -> "list_online_${rec.recordingIdentity}_$idx" },
+                            ) { _, rec ->
                                 val isDownloaded = rec.recordingIdentity in completedIds ||
                                     rec.sources.any { it.providerTrackId in completedIds }
                                 Row(
@@ -495,7 +503,10 @@ fun CubicSearchScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        items(localResults, key = { it.uri }) { track ->
+                        itemsIndexed(
+                            items = localResults,
+                            key = { idx, track -> "grid_local_${track.uri}_$idx" },
+                        ) { _, track ->
                             Column(
                                 modifier = Modifier
                                     .cubicSectionCard(16.dp)
@@ -514,7 +525,10 @@ fun CubicSearchScreen(
                         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 120.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        items(localResults, key = { it.uri }) { track ->
+                        itemsIndexed(
+                            items = localResults,
+                            key = { idx, track -> "list_local_${track.uri}_$idx" },
+                        ) { _, track ->
                             val fav = track.uri in favorites
                             Row(
                                 modifier = Modifier
