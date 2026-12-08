@@ -1,6 +1,8 @@
 package dev.auralis.studio.ui.experience.cubic
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -41,14 +43,17 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Comment
+import androidx.compose.material.icons.rounded.DashboardCustomize
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Equalizer
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Headphones
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Lyrics
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -89,6 +94,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -107,8 +113,10 @@ import dev.auralis.studio.core.model.CubicAnimatedShader
 import dev.auralis.studio.core.model.CubicPlayerSurface
 import dev.auralis.studio.core.model.CubicSeekbarType
 import dev.auralis.studio.core.model.ExperienceUiPreferences
+import dev.auralis.studio.core.model.LastWaveLyricsStyle
 import dev.auralis.studio.core.model.LyricsLine
 import dev.auralis.studio.core.model.LyricsUiState
+import dev.auralis.studio.core.model.PlayerSurfaceMode
 import dev.auralis.studio.core.model.SyncedLyrics
 import dev.auralis.studio.core.model.Track
 import dev.auralis.studio.core.model.VideoCommentItem
@@ -117,11 +125,13 @@ import dev.auralis.studio.lyrics.LyricsClock
 import dev.auralis.studio.online.CanonicalRecording
 import dev.auralis.studio.ui.experience.shared.AnimatedShaderBackground
 import dev.auralis.studio.ui.experience.shared.ArcTouchSeekbar
+import dev.auralis.studio.ui.experience.shared.BackdropShaderStyle
 import dev.auralis.studio.ui.experience.shared.CassetteTapeSurface
 import dev.auralis.studio.ui.experience.shared.ExperienceSeekbar
 import dev.auralis.studio.ui.experience.shared.LyricsEditorDialog
 import dev.auralis.studio.ui.experience.shared.LyricsShareCardDialog
 import dev.auralis.studio.ui.experience.shared.RingProgressSurface
+import dev.auralis.studio.ui.experience.shared.SeekbarStyle
 import dev.auralis.studio.ui.experience.shared.VinylTurntableSurface
 import dev.auralis.studio.ui.experience.shared.rememberArtworkVisualPalette
 import kotlinx.coroutines.delay
@@ -157,10 +167,15 @@ fun CubicPlayerScreen(
     onCycleRepeat: () -> Unit,
     onToggleFavorite: () -> Unit,
     onSurfaceChange: (CubicPlayerSurface) -> Unit,
+    onUnifiedSurfaceChange: ((PlayerSurfaceMode) -> Unit)? = null,
     onSeekbarChange: (CubicSeekbarType) -> Unit,
     onShaderChange: (CubicAnimatedShader) -> Unit,
     onOpenEqualizer: () -> Unit,
     onOpenSignalPath: () -> Unit,
+    onOpenDualDeck: (() -> Unit)? = null,
+    onOpenCustomization: (() -> Unit)? = null,
+    onOpenFeaturesHub: (() -> Unit)? = null,
+    deckBPlaying: Boolean = false,
     onTranslateLyrics: () -> Unit,
     onUpdateLyricsOffset: (Long) -> Unit,
     onRetryLyrics: () -> Unit,
@@ -178,7 +193,19 @@ fun CubicPlayerScreen(
 ) {
     val palette = LocalCubicPalette.current
     val artworkPalette = rememberArtworkVisualPalette(track?.artworkUri)
-    val backdropStyle = uiPrefs.cubicAnimatedShader.toBackdropStyle()
+    val backdropStyle = remember(uiPrefs.backdropStyle, uiPrefs.cubicAnimatedShader) {
+        if (uiPrefs.cubicAnimatedShader == CubicAnimatedShader.NONE) {
+            null
+        } else {
+            BackdropShaderStyle.entries.firstOrNull { it.name.equals(uiPrefs.backdropStyle, ignoreCase = true) }
+                ?: uiPrefs.cubicAnimatedShader.toBackdropStyle()
+        }
+    }
+    val activeSeekbarStyle = remember(uiPrefs.seekbarStyle, uiPrefs.cubicSeekbarType) {
+        SeekbarStyle.entries.firstOrNull { it.name.equals(uiPrefs.seekbarStyle, ignoreCase = true) }
+            ?: uiPrefs.cubicSeekbarType.toSharedSeekbarStyle()
+    }
+    val activeSurfaceMode = uiPrefs.playerSurfaceMode
 
     var showVinylInStandard by remember { mutableStateOf(false) }
     var showLyricsPanel by remember { mutableStateOf(false) }
@@ -281,7 +308,7 @@ fun CubicPlayerScreen(
                         .padding(horizontal = 12.dp, vertical = 4.dp),
                 ) {
                     Text(
-                        text = uiPrefs.cubicPlayerSurface.name.replace('_', ' '),
+                        text = activeSurfaceMode.name.replace('_', ' '),
                         style = MaterialTheme.typography.labelSmall,
                         color = activeAccent,
                         fontWeight = FontWeight.Bold,
@@ -306,7 +333,7 @@ fun CubicPlayerScreen(
                 }
             }
 
-            // Quick Surface Selector Strip
+            // Quick Surface Selector Strip (all 6 unified shapes including VINYL)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -314,22 +341,36 @@ fun CubicPlayerScreen(
                     .padding(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                CubicPlayerSurface.entries.forEach { surf ->
-                    val selected = uiPrefs.cubicPlayerSurface == surf
+                PlayerSurfaceMode.entries.forEach { mode ->
+                    val selected = activeSurfaceMode == mode
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
                             .background(if (selected) activeAccent else Color.White.copy(alpha = 0.12f))
-                            .clickable { onSurfaceChange(surf) }
+                            .clickable {
+                                if (onUnifiedSurfaceChange != null) {
+                                    onUnifiedSurfaceChange(mode)
+                                } else {
+                                    val mapped = when (mode) {
+                                        PlayerSurfaceMode.STANDARD -> CubicPlayerSurface.STANDARD
+                                        PlayerSurfaceMode.VINYL, PlayerSurfaceMode.RING -> CubicPlayerSurface.RING
+                                        PlayerSurfaceMode.LIQUID_ARC -> CubicPlayerSurface.LIQUID_ARC
+                                        PlayerSurfaceMode.CASSETTE -> CubicPlayerSurface.CASSETTE
+                                        PlayerSurfaceMode.SCROLLABLE -> CubicPlayerSurface.SCROLLABLE
+                                    }
+                                    onSurfaceChange(mapped)
+                                }
+                            }
                             .padding(horizontal = 11.dp, vertical = 5.dp),
                     ) {
                         Text(
-                            text = when (surf) {
-                                CubicPlayerSurface.STANDARD -> "Standard"
-                                CubicPlayerSurface.LIQUID_ARC -> "Liquid Arc"
-                                CubicPlayerSurface.RING -> "Ring"
-                                CubicPlayerSurface.CASSETTE -> "Cassette"
-                                CubicPlayerSurface.SCROLLABLE -> "Scrollable"
+                            text = when (mode) {
+                                PlayerSurfaceMode.STANDARD -> "Standard"
+                                PlayerSurfaceMode.VINYL -> "Vinyl"
+                                PlayerSurfaceMode.LIQUID_ARC -> "Liquid Arc"
+                                PlayerSurfaceMode.RING -> "Ring"
+                                PlayerSurfaceMode.CASSETTE -> "Cassette"
+                                PlayerSurfaceMode.SCROLLABLE -> "Scrollable"
                             },
                             color = if (selected) Color.Black else fgColor,
                             style = MaterialTheme.typography.labelSmall,
@@ -348,6 +389,7 @@ fun CubicPlayerScreen(
                     fgColor = fgColor,
                     fgSecondary = fgSecondary,
                     accent = activeAccent,
+                    lyricsStyle = uiPrefs.lyricsStyle,
                     fontScale = uiPrefs.lyricsFontScale,
                     onSeekTo = onSeekTo,
                     onTranslate = onTranslateLyrics,
@@ -364,7 +406,7 @@ fun CubicPlayerScreen(
                         .weight(1f)
                         .fillMaxWidth(),
                 )
-            } else if (uiPrefs.cubicPlayerSurface == CubicPlayerSurface.SCROLLABLE) {
+            } else if (activeSurfaceMode == PlayerSurfaceMode.SCROLLABLE) {
                 CubicScrollablePlayerBody(
                     track = track,
                     isPlaying = isPlaying,
@@ -374,7 +416,7 @@ fun CubicPlayerScreen(
                     shuffleEnabled = shuffleEnabled,
                     repeatMode = repeatMode,
                     isFavorite = isFavorite,
-                    seekbarType = uiPrefs.cubicSeekbarType,
+                    seekbarStyle = activeSeekbarStyle,
                     activeAccent = activeAccent,
                     fgColor = fgColor,
                     fgSecondary = fgSecondary,
@@ -403,7 +445,7 @@ fun CubicPlayerScreen(
                         .fillMaxWidth(),
                 )
             } else {
-                // Non-scrollable surfaces: STANDARD, LIQUID_ARC, RING, CASSETTE
+                // Non-scrollable surfaces: STANDARD, VINYL, LIQUID_ARC, RING, CASSETTE
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -420,8 +462,8 @@ fun CubicPlayerScreen(
                             .fillMaxWidth(),
                         contentAlignment = Alignment.Center,
                     ) {
-                        when (uiPrefs.cubicPlayerSurface) {
-                            CubicPlayerSurface.STANDARD -> {
+                        when (activeSurfaceMode) {
+                            PlayerSurfaceMode.STANDARD -> {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -461,7 +503,17 @@ fun CubicPlayerScreen(
                                 }
                             }
 
-                            CubicPlayerSurface.LIQUID_ARC -> {
+                            PlayerSurfaceMode.VINYL -> {
+                                VinylTurntableSurface(
+                                    artworkUri = track?.artworkUri,
+                                    isPlaying = isPlaying,
+                                    accentColor = activeAccent,
+                                    onTogglePlay = onPlayPause,
+                                    modifier = Modifier.size(280.dp),
+                                )
+                            }
+
+                            PlayerSurfaceMode.LIQUID_ARC -> {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -507,7 +559,7 @@ fun CubicPlayerScreen(
                                 }
                             }
 
-                            CubicPlayerSurface.RING -> {
+                            PlayerSurfaceMode.RING -> {
                                 RingProgressSurface(
                                     artworkUri = track?.artworkUri,
                                     progress = progressFraction,
@@ -519,7 +571,7 @@ fun CubicPlayerScreen(
                                 )
                             }
 
-                            CubicPlayerSurface.CASSETTE -> {
+                            PlayerSurfaceMode.CASSETTE -> {
                                 CassetteTapeSurface(
                                     artworkUri = track?.artworkUri,
                                     progress = progressFraction,
@@ -537,7 +589,7 @@ fun CubicPlayerScreen(
                                 )
                             }
 
-                            CubicPlayerSurface.SCROLLABLE -> Unit
+                            PlayerSurfaceMode.SCROLLABLE -> Unit
                         }
                     }
 
@@ -574,9 +626,9 @@ fun CubicPlayerScreen(
 
                     Spacer(Modifier.height(8.dp))
 
-                    // Unified 8-style Seekbar
+                    // Unified 9-style Seekbar
                     ExperienceSeekbar(
-                        style = uiPrefs.cubicSeekbarType.toSharedSeekbarStyle(),
+                        style = activeSeekbarStyle,
                         progress = progressFraction,
                         onSeek = { userScrubFraction = it },
                         onSeekFinished = {
@@ -617,7 +669,7 @@ fun CubicPlayerScreen(
 
                     Spacer(Modifier.height(8.dp))
 
-                    // Bottom Action Pills: Lyrics | EQ & Speed | Signal Path | Timer
+                    // Bottom Action Pills: Lyrics | EQ & 8D | Dual-Deck | Signal Path | Timer | Customize | Hub
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -627,13 +679,27 @@ fun CubicPlayerScreen(
                         PlayerActionPill(Icons.Rounded.Lyrics, "Lyrics", fgColor, activeAccent.takeIf { foundLyrics != null }) {
                             showLyricsPanel = true
                         }
+                        val eqLabel = buildString {
+                            if (dspState.eightDEnabled) append("8D · ")
+                            if (dspState.speed != 1f) append("${String.format(java.util.Locale.US, "%.2fx", dspState.speed)} · ")
+                            append("EQ & DSP")
+                        }
                         PlayerActionPill(
-                            Icons.Rounded.Equalizer,
-                            if (dspState.speed != 1f) "${String.format(java.util.Locale.US, "%.2fx", dspState.speed)} · EQ" else "EQ & DSP",
+                            if (dspState.eightDEnabled) Icons.Rounded.Headphones else Icons.Rounded.Equalizer,
+                            eqLabel,
                             fgColor,
-                            activeAccent.takeIf { dspState.eqEnabled || dspState.speed != 1f },
+                            activeAccent.takeIf { dspState.eightDEnabled || dspState.eqEnabled || dspState.speed != 1f },
                             onOpenEqualizer,
                         )
+                        if (onOpenDualDeck != null) {
+                            PlayerActionPill(
+                                Icons.Rounded.Equalizer,
+                                if (deckBPlaying) "Dual-Deck · LIVE" else "Dual-Deck",
+                                fgColor,
+                                activeAccent.takeIf { deckBPlaying },
+                                onOpenDualDeck,
+                            )
+                        }
                         PlayerActionPill(Icons.Rounded.GraphicEq, "Signal Path", fgColor, null, onOpenSignalPath)
                         if (sleepTimerRemainingMs != null && sleepTimerRemainingMs > 0L) {
                             PlayerActionPill(
@@ -643,6 +709,12 @@ fun CubicPlayerScreen(
                                 activeAccent,
                                 onOpenEqualizer,
                             )
+                        }
+                        if (onOpenCustomization != null) {
+                            PlayerActionPill(Icons.Rounded.Palette, "Customize", fgColor, null, onOpenCustomization)
+                        }
+                        if (onOpenFeaturesHub != null) {
+                            PlayerActionPill(Icons.Rounded.DashboardCustomize, "Studio Hub", fgColor, null, onOpenFeaturesHub)
                         }
                         PlayerActionPill(Icons.Rounded.Tune, "Styles", fgColor, null) {
                             showStylePickerSheet = true
@@ -738,7 +810,7 @@ private fun CubicScrollablePlayerBody(
     shuffleEnabled: Boolean,
     repeatMode: Int,
     isFavorite: Boolean,
-    seekbarType: CubicSeekbarType,
+    seekbarStyle: SeekbarStyle,
     activeAccent: Color,
     fgColor: Color,
     fgSecondary: Color,
@@ -808,7 +880,7 @@ private fun CubicScrollablePlayerBody(
         }
 
         ExperienceSeekbar(
-            style = seekbarType.toSharedSeekbarStyle(),
+            style = seekbarStyle,
             progress = progressFraction,
             onSeek = onSeekFraction,
             onSeekFinished = onSeekFinished,
@@ -989,6 +1061,7 @@ private fun CubicLyricsFullPanel(
     fgColor: Color,
     fgSecondary: Color,
     accent: Color,
+    lyricsStyle: LastWaveLyricsStyle = LastWaveLyricsStyle.FLOW,
     fontScale: Float,
     onSeekTo: (Long) -> Unit,
     onTranslate: () -> Unit,
@@ -1101,20 +1174,48 @@ private fun CubicLyricsFullPanel(
                     ) {
                         itemsIndexed(lyricsState.lyrics.lines) { idx, line ->
                             val isActive = idx == activeIndex
+                            val lineScale by animateFloatAsState(
+                                targetValue = when {
+                                    isActive && lyricsStyle == LastWaveLyricsStyle.FLOW -> 1.05f
+                                    isActive && lyricsStyle == LastWaveLyricsStyle.HALO -> 1.03f
+                                    isActive && lyricsStyle == LastWaveLyricsStyle.SWEPT -> 1.04f
+                                    else -> 1.0f
+                                },
+                                animationSpec = spring(stiffness = 380f),
+                                label = "lyricScale",
+                            )
+                            val lineBg = when {
+                                isActive && lyricsStyle == LastWaveLyricsStyle.HALO -> accent.copy(alpha = 0.28f)
+                                isActive && lyricsStyle == LastWaveLyricsStyle.SWEPT -> accent.copy(alpha = 0.22f)
+                                isActive -> accent.copy(alpha = 0.16f)
+                                else -> Color.Transparent
+                            }
+                            val lineBorder = if (isActive && lyricsStyle == LastWaveLyricsStyle.HALO) {
+                                Modifier.border(1.dp, accent.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                            } else {
+                                Modifier
+                            }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .scale(lineScale)
                                     .clip(RoundedCornerShape(12.dp))
-                                    .background(if (isActive) accent.copy(alpha = 0.16f) else Color.Transparent)
+                                    .background(lineBg)
+                                    .then(lineBorder)
                                     .clickable(enabled = lyricsState.lyrics.synced && line.timeMs >= 0L) {
                                         onSeekTo(lyricsState.lyrics.seekPositionFor(line))
                                     }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
+                                val textColor = when {
+                                    isActive && lyricsStyle == LastWaveLyricsStyle.SWEPT -> accent
+                                    isActive -> Color.White
+                                    else -> fgSecondary
+                                }
                                 Text(
                                     text = line.text.ifBlank { "..." },
-                                    color = if (isActive) Color.White else fgSecondary,
-                                    fontSize = (if (isActive) 21f else 17f * fontScale).sp,
+                                    color = textColor,
+                                    fontSize = ((if (isActive) 21f else 17f) * fontScale).sp,
                                     fontWeight = if (isActive) FontWeight.Black else FontWeight.Medium,
                                 )
                                 line.translation?.takeIf { it.isNotBlank() }?.let { translated ->

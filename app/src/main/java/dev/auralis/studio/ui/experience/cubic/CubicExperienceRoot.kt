@@ -33,21 +33,35 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.auralis.studio.core.model.AppExperience
+import dev.auralis.studio.core.model.AppearanceMode
 import dev.auralis.studio.core.model.AudioDspState
 import dev.auralis.studio.core.model.AudioSignalPathStage
 import dev.auralis.studio.core.model.CubicNavPosition
+import dev.auralis.studio.core.model.LastWaveLyricsStyle
 import dev.auralis.studio.core.model.PitchMath
+import dev.auralis.studio.core.model.PlayerSurfaceMode
+import dev.auralis.studio.core.model.ThemeStyle
 import dev.auralis.studio.ui.MainViewModel
+import dev.auralis.studio.ui.experience.shared.BackdropShaderStyle
+import dev.auralis.studio.ui.experience.shared.DjDeckState
+import dev.auralis.studio.ui.experience.shared.DualDeckMixSheet
+import dev.auralis.studio.ui.experience.shared.DualDeckMixState
 import dev.auralis.studio.ui.experience.shared.EqualizerAndSignalDialog
 import dev.auralis.studio.ui.experience.shared.EqualizerControlState
 import dev.auralis.studio.ui.experience.shared.ExperiencePickerSheet
 import dev.auralis.studio.ui.experience.shared.RescueDiagnosticsDialog
 import dev.auralis.studio.ui.experience.shared.ReverbPresetOption
 import dev.auralis.studio.ui.experience.shared.RewindStoryDeckDialog
+import dev.auralis.studio.ui.experience.shared.SeekbarStyle
 import dev.auralis.studio.ui.experience.shared.SignalPathDialog
 import dev.auralis.studio.ui.experience.shared.SignalPathSnapshot
 import dev.auralis.studio.ui.experience.shared.SignalVerdict
 import dev.auralis.studio.ui.experience.shared.SnakeMiniGameDialog
+import dev.auralis.studio.ui.experience.shared.UnifiedCustomizationSheet
+import dev.auralis.studio.ui.experience.shared.UnifiedCustomizationState
+import dev.auralis.studio.ui.experience.shared.UnifiedFeaturesHubDialog
+import dev.auralis.studio.ui.experience.shared.UnifiedLyricsStyle
+import dev.auralis.studio.ui.experience.shared.UnifiedPlayerShape
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -84,6 +98,9 @@ fun CubicExperienceRoot(
     val smartPlaylists by viewModel.smartPlaylistPresets.collectAsStateWithLifecycle()
     val offlineRecommendations by viewModel.offlineRecommendations.collectAsStateWithLifecycle()
     val onlineRecommendations by viewModel.onlineRecommendations.collectAsStateWithLifecycle()
+    val isLoadingRecommendations by viewModel.isLoadingRecommendations.collectAsStateWithLifecycle()
+    val themeSettings by viewModel.themeSettings.collectAsStateWithLifecycle()
+    val dualDeckState by viewModel.dualDeckState.collectAsStateWithLifecycle()
     val localQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val localSearchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val onlineQuery by viewModel.onlineSearchQuery.collectAsStateWithLifecycle()
@@ -147,6 +164,9 @@ fun CubicExperienceRoot(
     var showRewindDialog by remember { mutableStateOf(false) }
     var showEqDialog by remember { mutableStateOf(false) }
     var showSignalPathDialog by remember { mutableStateOf(false) }
+    var showDualDeckSheet by remember { mutableStateOf(false) }
+    var showCustomizationSheet by remember { mutableStateOf(false) }
+    var showFeaturesHubDialog by remember { mutableStateOf(false) }
     var showQueueFromMini by remember { mutableStateOf(false) }
     var rescueBackupJson by remember { mutableStateOf("") }
     val diagnosticLogs = remember {
@@ -181,6 +201,7 @@ fun CubicExperienceRoot(
     CubicTheme(
         mode = themeMode,
         artworkUri = currentTrack?.artworkUri,
+        themeSettings = themeSettings,
     ) {
         val palette = LocalCubicPalette.current
         val progress = remember(playback.positionMs, playback.durationMs) {
@@ -211,6 +232,7 @@ fun CubicExperienceRoot(
                         showSnakeDialog = true
                     },
                     onOpenRescueDiagnostics = { showRescueDialog = true },
+                    onOpenFeaturesHub = { showFeaturesHubDialog = true },
                 )
 
                 if (overlayRoute == CubicOverlayRoute.NONE && dockPlacement == CubicDockPlacement.TOP) {
@@ -307,6 +329,15 @@ fun CubicExperienceRoot(
                                         onThemeModeChange = { next ->
                                             themeMode = next
                                             localPrefs.edit().putString(KEY_THEME_MODE, next.name).apply()
+                                            viewModel.updateThemeSettings { curr ->
+                                                when (next) {
+                                                    CubicThemeMode.SLATE_DARK -> curr.copy(appearance = AppearanceMode.DARK, style = ThemeStyle.GLASS, accentArgb = 0xFFFF8A00)
+                                                    CubicThemeMode.LIGHT -> curr.copy(appearance = AppearanceMode.LIGHT, style = ThemeStyle.MINIMAL, accentArgb = 0xFFFF8A00)
+                                                    CubicThemeMode.PURE_BLACK -> curr.copy(appearance = AppearanceMode.AMOLED, style = ThemeStyle.MINIMAL, accentArgb = 0xFFFFFFFF)
+                                                    CubicThemeMode.MODERN_BLACK -> curr.copy(appearance = AppearanceMode.AMOLED, style = ThemeStyle.GLASS, accentArgb = 0xFFFF8A00)
+                                                    CubicThemeMode.DYNAMIC_ART -> curr.copy(appearance = AppearanceMode.DARK, style = ThemeStyle.DYNAMIC_ART)
+                                                }
+                                            }
                                         },
                                         onDockPlacementChange = { next ->
                                             dockPlacement = next
@@ -340,6 +371,9 @@ fun CubicExperienceRoot(
                                         onOpenRescueDiagnostics = { showRescueDialog = true },
                                         onOpenSnakeGame = { showSnakeDialog = true },
                                         onOpenRewind = { showRewindDialog = true },
+                                        onOpenCustomization = { showCustomizationSheet = true },
+                                        onOpenFeaturesHub = { showFeaturesHubDialog = true },
+                                        onOpenDualDeck = { showDualDeckSheet = true },
                                     )
                                 }
 
@@ -357,9 +391,11 @@ fun CubicExperienceRoot(
                                                 moodGenreCards = viewModel.moodGenreCards,
                                                 offlineRecommendations = offlineRecommendations,
                                                 onlineRecommendations = onlineRecommendations,
+                                                isLoadingRecommendations = isLoadingRecommendations,
                                                 currentTrack = currentTrack,
                                                 onPlayTrack = { t, list -> viewModel.playback.play(t, list) },
                                                 onPlayOnlineTrack = { viewModel.playOnlineTrack(it) },
+                                                onRefreshOnlineRecommendations = { viewModel.refreshOnlineRecommendations() },
                                                 onToggleFavorite = { viewModel.toggleFavorite(it) },
                                                 onPlaySmartPlaylist = { preset, shuffle ->
                                                     viewModel.generateAndPlaySmartPlaylist(preset, shuffle)
@@ -524,6 +560,7 @@ fun CubicExperienceRoot(
                     onCycleRepeat = { viewModel.playback.cycleRepeat() },
                     onToggleFavorite = { currentTrack?.uri?.let(viewModel::toggleFavorite) },
                     onSurfaceChange = { surf -> viewModel.updateExperienceUiPrefs { it.copy(cubicPlayerSurface = surf) } },
+                    onUnifiedSurfaceChange = { mode -> viewModel.updateUnifiedPlayerSurface(mode) },
                     onSeekbarChange = { sb -> viewModel.updateExperienceUiPrefs { it.copy(cubicSeekbarType = sb) } },
                     onShaderChange = { sh -> viewModel.updateExperienceUiPrefs { it.copy(cubicAnimatedShader = sh) } },
                     onOpenEqualizer = { showEqDialog = true },
@@ -531,6 +568,10 @@ fun CubicExperienceRoot(
                         viewModel.refreshAudioRoute()
                         showSignalPathDialog = true
                     },
+                    onOpenDualDeck = { showDualDeckSheet = true },
+                    onOpenCustomization = { showCustomizationSheet = true },
+                    onOpenFeaturesHub = { showFeaturesHubDialog = true },
+                    deckBPlaying = dualDeckState.deckBPlaying,
                     onTranslateLyrics = { viewModel.requestLyricsTranslation() },
                     onUpdateLyricsOffset = { viewModel.updateLyricsOffset(it) },
                     onRetryLyrics = { viewModel.retryLyrics() },
@@ -564,6 +605,12 @@ fun CubicExperienceRoot(
                 onOpenRescueDiagnostics = { showRescueDialog = true },
                 onOpenExperienceSwitcher = { showExperiencePicker = true },
                 onOpenSettings = { overlayRoute = CubicOverlayRoute.SETTINGS },
+                onOpenFeaturesHub = { showFeaturesHubDialog = true },
+                onOpenCustomization = { showCustomizationSheet = true },
+                onOpenDualDeck = { showDualDeckSheet = true },
+                onOpenEqualizer = { showEqDialog = true },
+                eightDActive = dspState.eightDEnabled,
+                deckBPlaying = dualDeckState.deckBPlaying,
             )
         }
 
@@ -635,7 +682,93 @@ fun CubicExperienceRoot(
                     viewModel.refreshAudioRoute()
                     showSignalPathDialog = true
                 },
+                onOpenDualDeck = {
+                    showEqDialog = false
+                    showDualDeckSheet = true
+                },
                 onDismiss = { showEqDialog = false },
+            )
+        }
+
+        if (showDualDeckSheet) {
+            CubicDualDeckHost(
+                viewModel = viewModel,
+                dualDeckState = dualDeckState,
+                currentTrack = currentTrack,
+                isDeckAPlayingFallback = playback.isPlaying,
+                durationMsFallback = playback.durationMs,
+                progressFallback = progress,
+                tracks = tracks,
+                onlineResults = onlineResults,
+                onlineRecommendations = onlineRecommendations,
+                onDismiss = { showDualDeckSheet = false },
+            )
+        }
+
+        if (showCustomizationSheet) {
+            CubicCustomizationHost(
+                viewModel = viewModel,
+                selectedExperience = selectedExperience,
+                uiPrefs = uiPrefs,
+                themeSettings = themeSettings,
+                activity = activity,
+                onOpenExperiencePicker = {
+                    showCustomizationSheet = false
+                    showExperiencePicker = true
+                },
+                onDismiss = { showCustomizationSheet = false },
+            )
+        }
+
+        if (showFeaturesHubDialog) {
+            UnifiedFeaturesHubDialog(
+                onOpenDualDeck = {
+                    showFeaturesHubDialog = false
+                    showDualDeckSheet = true
+                },
+                onOpenEqualizerAnd8D = {
+                    showFeaturesHubDialog = false
+                    showEqDialog = true
+                },
+                onOpenSignalPath = {
+                    showFeaturesHubDialog = false
+                    viewModel.refreshAudioRoute()
+                    showSignalPathDialog = true
+                },
+                onOpenStatsAndRewind = {
+                    showFeaturesHubDialog = false
+                    showRewindDialog = true
+                },
+                onOpenSmartPlaylists = {
+                    showFeaturesHubDialog = false
+                    overlayRoute = CubicOverlayRoute.NONE
+                    selectedTab = CubicTab.PLAYLISTS
+                },
+                onOpenPlaylistPortability = {
+                    showFeaturesHubDialog = false
+                    overlayRoute = CubicOverlayRoute.NONE
+                    selectedTab = CubicTab.EXPORTIFY
+                },
+                onOpenLyricsEditorAndShare = {
+                    showFeaturesHubDialog = false
+                    isPlayerExpanded = true
+                },
+                onOpenSnakeMiniGame = {
+                    showFeaturesHubDialog = false
+                    showSnakeDialog = true
+                },
+                onOpenRescueDiagnostics = {
+                    showFeaturesHubDialog = false
+                    showRescueDialog = true
+                },
+                onOpenCustomization = {
+                    showFeaturesHubDialog = false
+                    showCustomizationSheet = true
+                },
+                activeExperienceTitle = selectedExperience.title,
+                eightDActive = dspState.eightDEnabled,
+                deckBPlaying = dualDeckState.deckBPlaying,
+                onDismiss = { showFeaturesHubDialog = false },
             )
         }
 
@@ -649,6 +782,178 @@ fun CubicExperienceRoot(
             )
         }
     }
+}
+
+@Composable
+private fun CubicDualDeckHost(
+    viewModel: MainViewModel,
+    dualDeckState: dev.auralis.studio.audio.DualDeckRuntimeState,
+    currentTrack: dev.auralis.studio.core.model.Track?,
+    isDeckAPlayingFallback: Boolean,
+    durationMsFallback: Long,
+    progressFallback: Float,
+    tracks: List<dev.auralis.studio.core.model.Track>,
+    onlineResults: List<dev.auralis.studio.online.CanonicalRecording>,
+    onlineRecommendations: List<dev.auralis.studio.online.CanonicalRecording>,
+    onDismiss: () -> Unit,
+) {
+    val deckAProgress = if (dualDeckState.deckADurationMs > 0L) {
+        (dualDeckState.deckAPositionMs.toFloat() / dualDeckState.deckADurationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        progressFallback
+    }
+    val deckBProgress = if (dualDeckState.deckBDurationMs > 0L) {
+        (dualDeckState.deckBPositionMs.toFloat() / dualDeckState.deckBDurationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val dualMixState = DualDeckMixState(
+        deckA = DjDeckState(
+            label = "DECK A",
+            title = dualDeckState.deckATitle.ifBlank { currentTrack?.title.orEmpty() },
+            artist = dualDeckState.deckAArtist.ifBlank { currentTrack?.artist.orEmpty() },
+            artworkUri = dualDeckState.deckAArtworkUri ?: currentTrack?.artworkUri,
+            progress = deckAProgress,
+            isPlaying = dualDeckState.deckAPlaying || isDeckAPlayingFallback,
+            volume = dualDeckState.deckAVolume,
+            positionMs = dualDeckState.deckAPositionMs,
+            durationMs = dualDeckState.deckADurationMs,
+        ),
+        deckB = DjDeckState(
+            label = "DECK B",
+            title = dualDeckState.deckBTitle.ifBlank { "Tap to load Deck B" },
+            artist = dualDeckState.deckBArtist,
+            artworkUri = dualDeckState.deckBArtworkUri,
+            progress = deckBProgress,
+            isPlaying = dualDeckState.deckBPlaying,
+            volume = dualDeckState.deckBVolume,
+            positionMs = dualDeckState.deckBPositionMs,
+            durationMs = dualDeckState.deckBDurationMs,
+        ),
+        crossfader = dualDeckState.crossfader,
+        deckBLoading = dualDeckState.deckBLoading,
+        deckBError = dualDeckState.deckBError,
+        deckAVolume = dualDeckState.deckAVolume,
+        deckBVolume = dualDeckState.deckBVolume,
+    )
+    DualDeckMixSheet(
+        state = dualMixState,
+        onStateChange = { updated ->
+            if (updated.crossfader != dualDeckState.crossfader) {
+                viewModel.setDualDeckCrossfader(updated.crossfader)
+            }
+            if (updated.deckAVolume != dualDeckState.deckAVolume || updated.deckBVolume != dualDeckState.deckBVolume) {
+                viewModel.setDualDeckVolumes(updated.deckAVolume, updated.deckBVolume)
+            }
+        },
+        onToggleDeckAPlay = { viewModel.playback.playPause() },
+        onToggleDeckBPlay = { viewModel.toggleDualDeckBPlay() },
+        availableTracks = tracks,
+        onlineTracks = remember(onlineResults, onlineRecommendations) {
+            (onlineResults + onlineRecommendations).distinctBy { it.recordingIdentity }
+        },
+        onSelectDeckBTrack = { track -> viewModel.loadDualDeckBTrack(track) },
+        onSelectDeckBOnlineTrack = { rec -> viewModel.loadDualDeckBTrack(rec) },
+        onSeekDeckA = { frac ->
+            val dur = durationMsFallback.takeIf { it > 0L } ?: dualDeckState.deckADurationMs
+            if (dur > 0L) viewModel.seekTo((frac * dur).toLong())
+        },
+        onSeekDeckB = { frac -> viewModel.seekDualDeckB(frac) },
+        onDeckAVolumeChange = { vol -> viewModel.setDualDeckVolumes(vol, dualDeckState.deckBVolume) },
+        onDeckBVolumeChange = { vol -> viewModel.setDualDeckVolumes(dualDeckState.deckAVolume, vol) },
+        onCrossfaderChange = { cf -> viewModel.setDualDeckCrossfader(cf) },
+        onStopDeckB = { viewModel.stopDualDeckB() },
+        onDismiss = onDismiss,
+    )
+}
+
+@Composable
+private fun CubicCustomizationHost(
+    viewModel: MainViewModel,
+    selectedExperience: AppExperience,
+    uiPrefs: dev.auralis.studio.core.model.ExperienceUiPreferences,
+    themeSettings: dev.auralis.studio.core.model.ThemeSettings,
+    activity: android.app.Activity?,
+    onOpenExperiencePicker: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val customState = remember(selectedExperience, uiPrefs, themeSettings) {
+        UnifiedCustomizationState(
+            activeExperienceId = selectedExperience.name,
+            playerShape = when (uiPrefs.playerSurfaceMode) {
+                PlayerSurfaceMode.STANDARD -> UnifiedPlayerShape.STANDARD
+                PlayerSurfaceMode.VINYL -> UnifiedPlayerShape.VINYL
+                PlayerSurfaceMode.LIQUID_ARC -> UnifiedPlayerShape.LIQUID_ARC
+                PlayerSurfaceMode.RING -> UnifiedPlayerShape.RING
+                PlayerSurfaceMode.CASSETTE -> UnifiedPlayerShape.CASSETTE
+                PlayerSurfaceMode.SCROLLABLE -> UnifiedPlayerShape.SCROLLABLE
+            },
+            seekbarStyle = SeekbarStyle.entries.firstOrNull { it.name.equals(uiPrefs.seekbarStyle, true) }
+                ?: uiPrefs.cubicSeekbarType.toSharedSeekbarStyle(),
+            lyricsStyle = when (uiPrefs.lyricsStyle) {
+                LastWaveLyricsStyle.DEFAULT -> UnifiedLyricsStyle.DEFAULT
+                LastWaveLyricsStyle.FLOW -> UnifiedLyricsStyle.FLOW
+                LastWaveLyricsStyle.HALO -> UnifiedLyricsStyle.HALO
+                LastWaveLyricsStyle.SWEPT -> UnifiedLyricsStyle.SWEPT
+            },
+            lyricsFontScale = uiPrefs.lyricsFontScale,
+            backdropShader = BackdropShaderStyle.entries.firstOrNull { it.name.equals(uiPrefs.backdropStyle, true) }
+                ?: (uiPrefs.cubicAnimatedShader.toBackdropStyle() ?: BackdropShaderStyle.ArtworkMesh),
+            appearanceMode = themeSettings.appearance,
+            dynamicAlbumArtColors = themeSettings.style == ThemeStyle.DYNAMIC_ART,
+            accentColorArgb = themeSettings.accentArgb,
+            cornerStyle = themeSettings.cornerStyle,
+        )
+    }
+    UnifiedCustomizationSheet(
+        state = customState,
+        onStateChange = { next ->
+            val surfaceMode = when (next.playerShape) {
+                UnifiedPlayerShape.STANDARD -> PlayerSurfaceMode.STANDARD
+                UnifiedPlayerShape.VINYL -> PlayerSurfaceMode.VINYL
+                UnifiedPlayerShape.LIQUID_ARC -> PlayerSurfaceMode.LIQUID_ARC
+                UnifiedPlayerShape.RING -> PlayerSurfaceMode.RING
+                UnifiedPlayerShape.CASSETTE -> PlayerSurfaceMode.CASSETTE
+                UnifiedPlayerShape.SCROLLABLE -> PlayerSurfaceMode.SCROLLABLE
+            }
+            if (surfaceMode != uiPrefs.playerSurfaceMode) {
+                viewModel.updateUnifiedPlayerSurface(surfaceMode)
+            }
+            if (!next.seekbarStyle.name.equals(uiPrefs.seekbarStyle, true)) {
+                viewModel.updateUnifiedSeekbarStyle(next.seekbarStyle.name)
+            }
+            val mappedLyrics = when (next.lyricsStyle) {
+                UnifiedLyricsStyle.DEFAULT -> LastWaveLyricsStyle.DEFAULT
+                UnifiedLyricsStyle.FLOW -> LastWaveLyricsStyle.FLOW
+                UnifiedLyricsStyle.HALO -> LastWaveLyricsStyle.HALO
+                UnifiedLyricsStyle.SWEPT -> LastWaveLyricsStyle.SWEPT
+            }
+            if (mappedLyrics != uiPrefs.lyricsStyle) {
+                viewModel.updateUnifiedLyricsStyle(mappedLyrics)
+            }
+            if (next.lyricsFontScale != uiPrefs.lyricsFontScale) {
+                viewModel.updateExperienceUiPrefs { it.copy(lyricsFontScale = next.lyricsFontScale) }
+            }
+            if (!next.backdropShader.name.equals(uiPrefs.backdropStyle, true)) {
+                viewModel.updateUnifiedBackdropStyle(next.backdropShader.name)
+            }
+            viewModel.updateThemeSettings { curr ->
+                curr.copy(
+                    appearance = next.appearanceMode,
+                    style = if (next.dynamicAlbumArtColors) ThemeStyle.DYNAMIC_ART else ThemeStyle.GLASS,
+                    accentArgb = next.accentColorArgb,
+                    cornerStyle = next.cornerStyle,
+                )
+            }
+        },
+        onApplyExperienceRestart = { id ->
+            onDismiss()
+            val nextExp = AppExperience.fromId(id)
+            viewModel.switchExperience(nextExp, activity = activity, restartImmediately = true)
+        },
+        onOpenExperiencePicker = onOpenExperiencePicker,
+        onDismiss = onDismiss,
+    )
 }
 
 private fun AudioDspState.toSharedEqState(sleepRemainingMs: Long?): EqualizerControlState {
@@ -681,6 +986,10 @@ private fun AudioDspState.toSharedEqState(sleepRemainingMs: Long?): EqualizerCon
         skipSilence = skipSilenceEnabled,
         sleepTimerMinutes = sleepRemainingMs?.let { ((it + 59_999L) / 60_000L).toInt() },
         sleepAfterCurrentTrack = sleepAfterCurrentTrack,
+        eightDEnabled = eightDEnabled,
+        eightDSpeedHz = eightDSpeed,
+        eightDDepth = eightDDepth,
+        eightDRoomWarmth = eightDRoomWarmth,
     )
 }
 
@@ -721,6 +1030,10 @@ private fun applySharedEqStateToViewModel(
         if (mins == null || mins <= 0) viewModel.cancelSleepTimer()
         else viewModel.startSleepTimer(mins)
     }
+    if (prev.eightDEnabled != next.eightDEnabled) viewModel.updateDspEightDEnabled(next.eightDEnabled)
+    if (prev.eightDSpeedHz != next.eightDSpeedHz) viewModel.updateDspEightDSpeed(next.eightDSpeedHz)
+    if (prev.eightDDepth != next.eightDDepth) viewModel.updateDspEightDDepth(next.eightDDepth)
+    if (prev.eightDRoomWarmth != next.eightDRoomWarmth) viewModel.updateDspEightDRoomWarmth(next.eightDRoomWarmth)
 }
 
 private fun buildSignalPathSnapshot(
