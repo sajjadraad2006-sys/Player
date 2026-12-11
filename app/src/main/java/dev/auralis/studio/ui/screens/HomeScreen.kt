@@ -14,6 +14,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
 import androidx.compose.material3.Surface
 import androidx.compose.material3.surfaceColorAtElevation
 import androidx.compose.material3.CircularProgressIndicator
@@ -141,6 +144,9 @@ fun HomeScreen(
     layoutSettings: HomeLayoutSettings = HomeLayoutSettings(),
     onUpdateLayoutSettings: (HomeLayoutSettings) -> Unit = {},
     recommendations: List<Track> = emptyList(),
+    onlineRecommendations: List<dev.auralis.studio.online.CanonicalRecording> = emptyList(),
+    onPlayOnlineTrack: (dev.auralis.studio.online.CanonicalRecording) -> Unit = {},
+    onPlayNextOnline: (dev.auralis.studio.online.CanonicalRecording) -> Unit = {},
     onOpenRecommendationMix: ((seedTrack: Track, mix: List<Track>) -> Unit)? = null,
     appDisplayName: String = "",
     isPodcastMode: Boolean = false,
@@ -701,6 +707,95 @@ fun HomeScreen(
                                             color = colors.onSurfaceVariant,
                                             fontSize = 10.sp,
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // ── Online Recommendations Section ────────────────────────
+                    if (layoutSettings.showRecommendations && onlineRecommendations.isNotEmpty() && layoutSettings.style != HomeLayoutStyle.MINIMAL_STREAM) {
+                        item(key = "online_recommendations_header") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.online_recommendations),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.onSurface,
+                                )
+                            }
+                        }
+
+                        item(key = "online_recommendations_carousel") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                items(onlineRecommendations, key = { "online_rec_${it.recordingIdentity}" }) { rec ->
+                                    Column(
+                                        modifier = Modifier
+                                            .width(126.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .background(colors.surfaceVariant.copy(alpha = 0.35f))
+                                            .clickable { onPlayOnlineTrack(rec) }
+                                            .padding(8.dp),
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(1f)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(colors.surfaceVariant),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            if (rec.artworkUrl.isNotBlank()) {
+                                                AsyncImage(
+                                                    model = rec.artworkUrl,
+                                                    contentDescription = rec.title,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize(),
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Filled.MusicNote,
+                                                    contentDescription = null,
+                                                    tint = colors.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = rec.title,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = colors.onSurface,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.sp,
+                                        )
+                                        Text(
+                                            text = rec.artist,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            color = colors.onSurfaceVariant,
+                                            fontSize = 10.sp,
+                                        )
+                                        TextButton(
+                                            onClick = { onPlayNextOnline(rec) },
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                                contentDescription = stringResource(R.string.play_next),
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Spacer(Modifier.width(3.dp))
+                                            Text(
+                                                text = stringResource(R.string.play_next),
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                            )
+                                        }
                                     }
                                 }
                             }

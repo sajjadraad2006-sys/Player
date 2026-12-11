@@ -1132,14 +1132,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     requirePermittedDownload = false,
                                     allowSegmentedFallback = true,
                                 )
-                                val matchedRawUrl = preferredDescriptor?.let { desc ->
-                                    resolvedMedia.media.rawFormats.firstOrNull { it.formatId == desc.formatId && it.url.isNotBlank() }?.url
+                                val matchedRaw = preferredDescriptor?.let { desc ->
+                                    resolvedMedia.media.rawFormats.firstOrNull { it.formatId == desc.formatId && it.url.isNotBlank() }
                                 }
-                                val streamUrl = matchedRawUrl
+                                val streamUrl = matchedRaw?.url
                                     ?: resolvedMedia.lease?.url?.takeIf { it.isNotBlank() }
                                     ?: resolvedMedia.media.rawFormats.firstOrNull { it.isAudioOnly && it.url.isNotBlank() }?.url
                                     ?: resolvedMedia.media.rawFormats.firstOrNull { it.url.isNotBlank() }?.url
                                 if (!streamUrl.isNullOrBlank()) {
+                                    val streamHeaders = matchedRaw?.httpHeaders?.takeIf { it.isNotEmpty() }
+                                        ?: resolvedMedia.lease?.headers.orEmpty()
+                                    dev.auralis.studio.playback.LyruneDataSourceFactory.registerHeaders(streamUrl, streamHeaders)
                                     return Track(
                                         id = -1L,
                                         uri = streamUrl,

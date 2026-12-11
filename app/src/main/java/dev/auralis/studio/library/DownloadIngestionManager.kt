@@ -180,14 +180,25 @@ class DownloadIngestionManager(
         }
 
         try {
+            val resolvedUa = request.httpHeaders.entries
+                .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                ?: when {
+                    downloadUrl.contains("c=ANDROID_VR", ignoreCase = true) ->
+                        "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+                    downloadUrl.contains("c=IOS", ignoreCase = true) ->
+                        "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"
+                    else ->
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+                }
             val requestBuilder = Request.Builder()
                 .url(downloadUrl)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+                .header("User-Agent", resolvedUa)
             request.httpHeaders.forEach { (name, value) ->
-                // Guard: range and sensitive authorization headers must never be injected from outside
+                // Guard: range, sensitive auth, and duplicate User-Agent headers must not conflict
                 if (!name.equals("Cookie", ignoreCase = true) &&
                     !name.equals("Authorization", ignoreCase = true) &&
-                    !name.equals("Range", ignoreCase = true)
+                    !name.equals("Range", ignoreCase = true) &&
+                    !name.equals("User-Agent", ignoreCase = true)
                 ) {
                     requestBuilder.header(name, value)
                 }
