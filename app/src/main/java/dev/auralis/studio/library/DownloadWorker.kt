@@ -497,34 +497,35 @@ class DownloadWorker(
             isPodcastOrAudiobook = descriptor.isPodcastOrAudiobook,
         )
 
-        // 3. Format selection
+        // 3. Format selection (allow segmented HLS/m3u8 fallback when no direct progressive URL exists)
         val selectedFormat = ResolverFormatSelector.selectBestDescriptor(
             formats = annotatedMedia.formats,
             preference = descriptor.qualityPreference,
             formatHint = descriptor.formatHint,
             requirePermittedDownload = true,
+            allowSegmentedFallback = true,
         ) ?: run {
             val reason = when {
                 annotatedMedia.formats.isEmpty() ->
                     "No playable or downloadable formats were returned by the source"
-                annotatedMedia.formats.none { it.resolutionMode == ResolutionMode.DIRECT_RESOURCE } ->
-                    "Only segmented (HLS/DASH) streams are available; direct download is not supported"
                 annotatedMedia.formats.none { it.downloadCapability == DownloadCapability.PERMITTED } ->
                     "Download is not permitted for this source"
                 else ->
-                    "No permitted direct formats available"
+                    "No permitted audio/muxed formats available"
             }
             return FreshResolutionResult.TerminalFailure(reason, ResolverErrorCode.FormatUnavailable)
         }
 
         // 4. Hard invariants
-        if (selectedFormat.resolutionMode != ResolutionMode.DIRECT_RESOURCE ||
+        val isSupportedMode = selectedFormat.resolutionMode == ResolutionMode.DIRECT_RESOURCE ||
+            selectedFormat.resolutionMode == ResolutionMode.SEGMENTED_RESOURCE
+        if (!isSupportedMode ||
             selectedFormat.downloadCapability != DownloadCapability.PERMITTED ||
             selectedFormat.drmState != DrmState.NONE ||
             selectedFormat.blockReason != DeliveryBlockReason.NONE ||
             selectedFormat.deliveryRequirements.hasDrm
         ) {
-            return FreshResolutionResult.TerminalFailure("Format is not permitted for direct download", ResolverErrorCode.DownloadNotPermitted)
+            return FreshResolutionResult.TerminalFailure("Format is not permitted for download", ResolverErrorCode.DownloadNotPermitted)
         }
 
         // 5. Ephemeral lease validation
@@ -548,8 +549,10 @@ class DownloadWorker(
             }
         }
 
-        if (lease.resolutionMode != ResolutionMode.DIRECT_RESOURCE || lease.url.isBlank()) {
-            return FreshResolutionResult.TerminalFailure("Delivery lease is not a valid direct resource", ResolverErrorCode.UnsupportedUrl)
+        val isSupportedLeaseMode = lease.resolutionMode == ResolutionMode.DIRECT_RESOURCE ||
+            lease.resolutionMode == ResolutionMode.SEGMENTED_RESOURCE
+        if (!isSupportedLeaseMode || lease.url.isBlank()) {
+            return FreshResolutionResult.TerminalFailure("Delivery lease is not a valid downloadable resource", ResolverErrorCode.UnsupportedUrl)
         }
 
         return FreshResolutionResult.Success(

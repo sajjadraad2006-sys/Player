@@ -217,7 +217,21 @@ class DownloadIngestionManager(
             val bytesRead = bufferedInput.read(headerBytes, 0, 32).coerceAtLeast(0)
             bufferedInput.reset()
 
-            val formatInfo = detectAudioFormat(contentType, downloadUrl, headerBytes.copyOf(bytesRead))
+            val headerSample = headerBytes.copyOf(bytesRead)
+            val isHls = isHlsPlaylist(contentType, downloadUrl, headerSample)
+            val hlsPlaylistText = if (isHls) bufferedInput.bufferedReader(Charsets.UTF_8).readText() else null
+
+            val formatInfo = if (isHls) {
+                if (hlsPlaylistText?.contains(".m4s", ignoreCase = true) == true ||
+                    hlsPlaylistText?.contains("EXT-X-MAP", ignoreCase = true) == true
+                ) {
+                    AudioFormatInfo("m4a", "audio/mp4")
+                } else {
+                    AudioFormatInfo("aac", "audio/aac")
+                }
+            } else {
+                detectAudioFormat(contentType, downloadUrl, headerSample)
+            }
 
             // Clean filename with real extension - preserve Arabic and Unicode characters, strip only illegal filesystem chars
             val safeArtist = (request.artist ?: "").replace(Regex("""[\\/:*?"<>|\x00-\x1F]"""), "_").trim().take(60)
@@ -226,6 +240,29 @@ class DownloadIngestionManager(
 
             var localFilePath: String? = null
             var localUri: Uri? = null
+
+            val writeStream: suspend (OutputStream) -> Unit = { out ->
+                if (isHls && hlsPlaylistText != null) {
+                    downloadHlsPlaylistToStream(
+                        playlistText = hlsPlaylistText,
+                        baseUrl = downloadUrl,
+                        headers = request.httpHeaders,
+                        output = out,
+                        onProgress = { downloaded, total -> onProgress(downloaded, total) },
+                        onDbProgress = { downloaded, total ->
+                            downloadsDao.updateProgress(rowId, DownloadStatus.DOWNLOADING.name, downloaded, total)
+                        },
+                    )
+                } else {
+                    copyStreamWithProgress(
+                        bufferedInput,
+                        out,
+                        contentLength,
+                        onProgress = { downloaded -> onProgress(downloaded, contentLength) },
+                        onDbProgress = { downloaded -> downloadsDao.updateProgress(rowId, DownloadStatus.DOWNLOADING.name, downloaded, contentLength) },
+                    )
+                }
+            }
 
             if (customFolderUri != null) {
                 // Save to user-selected SAF folder
@@ -239,13 +276,7 @@ class DownloadIngestionManager(
                     }
 
                 context.contentResolver.openOutputStream(targetDoc.uri)?.use { out ->
-                    copyStreamWithProgress(
-                        bufferedInput,
-                        out,
-                        contentLength,
-                        onProgress = { downloaded -> onProgress(downloaded, contentLength) },
-                        onDbProgress = { downloaded -> downloadsDao.updateProgress(rowId, DownloadStatus.DOWNLOADING.name, downloaded, contentLength) },
-                    )
+                    writeStream(out)
                 }
                 localUri = targetDoc.uri
                 localFilePath = targetDoc.uri.toString()
@@ -266,13 +297,7 @@ class DownloadIngestionManager(
                         ?: throw IllegalStateException("Could not create MediaStore entry for $fileName")
 
                     context.contentResolver.openOutputStream(insertedUri)?.use { out ->
-                        copyStreamWithProgress(
-                            bufferedInput,
-                            out,
-                            contentLength,
-                            onProgress = { downloaded -> onProgress(downloaded, contentLength) },
-                            onDbProgress = { downloaded -> downloadsDao.updateProgress(rowId, DownloadStatus.DOWNLOADING.name, downloaded, contentLength) },
-                        )
+                        writeStream(out)
                     } ?: throw IllegalStateException("Could not open stream for MediaStore URI $insertedUri")
 
                     contentValues.clear()
@@ -294,13 +319,7 @@ class DownloadIngestionManager(
                     val targetFile = uniqueTargetFile(lyruneDir, fileName)
 
                     FileOutputStream(targetFile).use { out ->
-                        copyStreamWithProgress(
-                            bufferedInput,
-                            out,
-                            contentLength,
-                            onProgress = { downloaded -> onProgress(downloaded, contentLength) },
-                            onDbProgress = { downloaded -> downloadsDao.updateProgress(rowId, DownloadStatus.DOWNLOADING.name, downloaded, contentLength) },
-                        )
+                        writeStream(out)
                     }
                     localFilePath = targetFile.absolutePath
 
@@ -603,6 +622,99 @@ class DownloadIngestionManager(
                 continuation.resume(uri)
             }
         }
+
+    private fun isHlsPlaylist(contentType: String?, url: String, headerBytes: ByteArray): Boolean {
+        val ct = contentType?.lowercase().orEmpty()
+        if (ct.contains("mpegurl")) return true
+        if (url.contains(".m3u8", ignoreCase = true)) return true
+        val prefix = String(headerBytes, Charsets.UTF_8).trimStart()
+        return prefix.startsWith("#EXTM3U")
+    }
+
+    private suspend fun downloadHlsPlaylistToStream(
+        playlistText: String,
+        baseUrl: String,
+        headers: Map<String, String>,
+        output: OutputStream,
+        onProgress: (downloaded: Long, total: Long) -> Unit,
+        onDbProgress: suspend (downloaded: Long, total: Long) -> Unit,
+    ) {
+        val resolvedBase = java.net.URI(baseUrl)
+        fun resolveSegmentUrl(ref: String): String = runCatching { resolvedBase.resolve(ref.trim()).toString() }.getOrDefault(ref.trim())
+        fun fetchText(url: String): String {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+                .apply {
+                    headers.forEach { (k, v) ->
+                        if (!k.equals("Cookie", true) && !k.equals("Authorization", true) && !k.equals("Range", true)) {
+                            header(k, v)
+                        }
+                    }
+                }
+                .build()
+            return okHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("HLS playlist fetch failed: ${resp.code}")
+                resp.body?.string().orEmpty()
+            }
+        }
+
+        var activeText = playlistText
+        var activeBase = resolvedBase
+        if (activeText.contains("#EXT-X-STREAM-INF") || activeText.contains("#EXT-X-MEDIA:")) {
+            val lines = activeText.lines()
+            val audioUri = lines.firstOrNull { it.startsWith("#EXT-X-MEDIA:") && it.contains("TYPE=AUDIO") }
+                ?.let { Regex("URI=\"([^\"]+)\"").find(it)?.groupValues?.getOrNull(1) }
+            val variantUri = audioUri ?: lines.firstOrNull { it.isNotBlank() && !it.startsWith("#") }
+            if (!variantUri.isNullOrBlank()) {
+                val nextUrl = resolveSegmentUrl(variantUri)
+                activeText = fetchText(nextUrl)
+                activeBase = java.net.URI(nextUrl)
+            }
+        }
+
+        val segmentUrls = mutableListOf<String>()
+        for (rawLine in activeText.lines()) {
+            val line = rawLine.trim()
+            if (line.startsWith("#EXT-X-MAP:")) {
+                val mapUri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)
+                if (!mapUri.isNullOrBlank()) {
+                    segmentUrls.add(runCatching { activeBase.resolve(mapUri).toString() }.getOrDefault(mapUri))
+                }
+            } else if (line.isNotBlank() && !line.startsWith("#")) {
+                segmentUrls.add(runCatching { activeBase.resolve(line).toString() }.getOrDefault(line))
+            }
+        }
+        if (segmentUrls.isEmpty()) throw IllegalStateException("HLS playlist contained no playable segments")
+
+        val buffer = ByteArray(16 * 1024)
+        var totalWritten = 0L
+        val estimatedTotal = segmentUrls.size.toLong() * 64_000L
+        var lastDbUpdate = 0L
+        for (segUrl in segmentUrls) {
+            val req = Request.Builder()
+                .url(segUrl)
+                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) throw IllegalStateException("HLS segment failed: ${resp.code}")
+                val input = resp.body?.byteStream() ?: return@use
+                var read = input.read(buffer)
+                while (read != -1) {
+                    output.write(buffer, 0, read)
+                    totalWritten += read
+                    onProgress(totalWritten, maxOf(estimatedTotal, totalWritten))
+                    val now = System.currentTimeMillis()
+                    if (now - lastDbUpdate >= 500L) {
+                        lastDbUpdate = now
+                        onDbProgress(totalWritten, maxOf(estimatedTotal, totalWritten))
+                    }
+                    read = input.read(buffer)
+                }
+            }
+        }
+        onDbProgress(totalWritten, totalWritten)
+    }
 
     private inline fun copyStreamWithProgress(
         input: InputStream,

@@ -1126,7 +1126,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                             }
                             if (resolvedMedia is dev.auralis.studio.resolver.api.ResolverResult.Success) {
-                                val streamUrl = resolvedMedia.lease?.url
+                                val preferredDescriptor = dev.auralis.studio.resolver.api.ResolverFormatSelector.selectBestDescriptor(
+                                    formats = resolvedMedia.media.formats,
+                                    preference = dev.auralis.studio.resolver.api.AudioQualityPreference.BEST,
+                                    requirePermittedDownload = false,
+                                    allowSegmentedFallback = true,
+                                )
+                                val matchedRawUrl = preferredDescriptor?.let { desc ->
+                                    resolvedMedia.media.rawFormats.firstOrNull { it.formatId == desc.formatId && it.url.isNotBlank() }?.url
+                                }
+                                val streamUrl = matchedRawUrl
+                                    ?: resolvedMedia.lease?.url?.takeIf { it.isNotBlank() }
                                     ?: resolvedMedia.media.rawFormats.firstOrNull { it.isAudioOnly && it.url.isNotBlank() }?.url
                                     ?: resolvedMedia.media.rawFormats.firstOrNull { it.url.isNotBlank() }?.url
                                 if (!streamUrl.isNullOrBlank()) {

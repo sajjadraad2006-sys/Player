@@ -56,7 +56,7 @@ class PlaybackService : MediaLibraryService() {
         processor = StudioAudioProcessor(container.pcmAudioTap)
         val renderersFactory = StudioRenderersFactory(this, processor)
         val dataSourceFactory = LyruneDataSourceFactory(this)
-        val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(this)
+        val mediaSourceFactory = androidx.media3.exoplayer.source.DefaultMediaSourceFactory(dataSourceFactory)
         val loadControl = androidx.media3.exoplayer.DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 15_000,

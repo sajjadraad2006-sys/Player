@@ -976,7 +976,8 @@ def extract_subtitles_json(video_url: str) -> str:
     if "://" not in url:
         url = f"https://www.youtube.com/watch?v={url}"
 
-    opts = {
+    qjs = get_quickjs_path()
+    base_opts = {
         "quiet": True,
         "no_warnings": True,
         "noplaylist": True,
@@ -986,33 +987,50 @@ def extract_subtitles_json(video_url: str) -> str:
         "ignore_no_formats_error": True,
         "socket_timeout": 15,
     }
-    try:
-        info = _extract_with_client_fallback(url, opts)
-        if isinstance(info, dict) and info.get("entries"):
-            entries = [e for e in info["entries"] if e is not None]
-            if entries:
-                info = entries[0]
-        info_sanitized = yt_dlp.YoutubeDL.sanitize_info(info) if info else {}
-        tracks = []
-        for is_auto, key in ((False, "subtitles"), (True, "automatic_captions")):
-            sub_map = info_sanitized.get(key) or {}
-            if not isinstance(sub_map, dict):
-                continue
-            for lang, entries in sub_map.items():
-                if not isinstance(entries, list):
+    if qjs and os.path.exists(qjs):
+        base_opts["js_runtimes"] = {"quickjs": {"path": qjs}}
+
+    tracks = []
+    last_error = None
+    for client in ("web", "ios", "tv", "android_vr", "default"):
+        attempt_opts = dict(base_opts)
+        if client != "default":
+            attempt_opts["extractor_args"] = {"youtube": {"player_client": [client]}}
+        try:
+            with yt_dlp.YoutubeDL(attempt_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+            if isinstance(info, dict) and info.get("entries"):
+                entries = [e for e in info["entries"] if e is not None]
+                if entries:
+                    info = entries[0]
+            info_sanitized = yt_dlp.YoutubeDL.sanitize_info(info) if info else {}
+            candidate_tracks = []
+            for is_auto, key in ((False, "subtitles"), (True, "automatic_captions")):
+                sub_map = info_sanitized.get(key) or {}
+                if not isinstance(sub_map, dict):
                     continue
-                for entry in entries:
-                    if not isinstance(entry, dict):
+                for lang, entries in sub_map.items():
+                    if not isinstance(entries, list):
                         continue
-                    sub_url = entry.get("url")
-                    ext = (entry.get("ext") or "").lower()
-                    if sub_url and ext in ("json3", "srv3", "vtt", "ttml", "srv1", "srv2"):
-                        tracks.append({
-                            "lang": str(lang),
-                            "url": str(sub_url),
-                            "ext": ext,
-                            "isAuto": is_auto,
-                        })
+                    for entry in entries:
+                        if not isinstance(entry, dict):
+                            continue
+                        sub_url = entry.get("url")
+                        ext = (entry.get("ext") or "").lower()
+                        if sub_url and ext in ("json3", "srv3", "vtt", "ttml", "srv1", "srv2"):
+                            candidate_tracks.append({
+                                "lang": str(lang),
+                                "url": str(sub_url),
+                                "ext": ext,
+                                "isAuto": is_auto,
+                            })
+            if candidate_tracks:
+                tracks = candidate_tracks
+                break
+        except Exception as e:
+            last_error = str(e)
+            continue
+
+    if tracks:
         return json.dumps({"success": True, "tracks": tracks})
-    except Exception as e:
-        return json.dumps({"success": False, "tracks": [], "error": str(e)})
+    return json.dumps({"success": False, "tracks": [], "error": last_error or "No subtitles available"})
