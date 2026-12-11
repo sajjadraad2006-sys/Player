@@ -247,7 +247,9 @@ class SpotifyStyleDiscoveryEngine(
             }
         }
         if (clusterDefinitions.isEmpty()) {
-            clusterDefinitions.add("Top Hits" to listOf("Top Music"))
+            clusterDefinitions.add("Top Hits" to listOf("Top Music Hits"))
+            clusterDefinitions.add("Arabic Hits" to listOf("Arabic Music Hits"))
+            clusterDefinitions.add("Chill Vibes" to listOf("Chill Indie Music"))
         }
 
         return clusterDefinitions.take(4).mapIndexed { index, (clusterLabel, artists) ->
@@ -255,24 +257,31 @@ class SpotifyStyleDiscoveryEngine(
             val items = mutableListOf<DiscoveryMixItem>()
             val seen = mutableSetOf<String>()
 
-            // Local tracks from cluster artists
-            allTracks.filter { trk ->
-                artists.any { a -> trk.artist.contains(a, ignoreCase = true) }
-            }.take(10).forEach { trk ->
-                val item = trk.toMixItem()
-                if (seen.add(item.id)) items.add(item)
-            }
-
-            // Enrich with live online recommendations
+            // Prioritize live online music songs first when online is enabled
             if (includeOnline && youtubeCatalog != null) {
                 for (artist in artists.take(2)) {
-                    val res = youtubeCatalog.search("$artist top songs", page = 0)
+                    val query = if (artist.contains("music", true) || artist.contains("hits", true)) artist else "$artist official audio song"
+                    val res = youtubeCatalog.search(query, page = 0)
                     if (res is ProviderResult.Success) {
-                        UnifiedTrackMerger.merge(res.data).take(5).forEach { rec ->
-                            val item = rec.toMixItem()
-                            if (seen.add(item.id)) items.add(item)
-                        }
+                        UnifiedTrackMerger.merge(res.data)
+                            .filter { isMusicSongCandidate(it.title, it.durationMs) }
+                            .take(6)
+                            .forEach { rec ->
+                                val item = rec.toMixItem()
+                                if (seen.add(item.id)) items.add(item)
+                            }
                     }
+                }
+            }
+
+            // Fill with local tracks only when offline or when online returned fewer than 6 items
+            if (!includeOnline || items.size < 6) {
+                allTracks.filter { trk ->
+                    artists.any { a -> trk.artist.contains(a, ignoreCase = true) } &&
+                        isMusicSongCandidate(trk.title, trk.durationMs)
+                }.take(10).forEach { trk ->
+                    val item = trk.toMixItem()
+                    if (seen.add(item.id)) items.add(item)
                 }
             }
 
@@ -300,27 +309,32 @@ class SpotifyStyleDiscoveryEngine(
         val items = mutableListOf<DiscoveryMixItem>()
         val seen = mutableSetOf<String>()
 
-        // Unplayed local tracks similar to top artists
         val topArtist = historyTracks.firstOrNull()?.first?.artist
-        val unplayedLocal = allTracks.filter { it.uri !in playedUris }
-        val prioritizedLocal = if (!topArtist.isNullOrBlank()) {
-            unplayedLocal.sortedByDescending { it.artist.equals(topArtist, ignoreCase = true) }
-        } else {
-            unplayedLocal.shuffled()
-        }
-        prioritizedLocal.take(8).forEach { trk ->
-            val item = trk.toMixItem()
-            if (seen.add(item.id)) items.add(item)
-        }
 
         if (includeOnline && youtubeCatalog != null) {
-            val query = if (!topArtist.isNullOrBlank()) "$topArtist similar artists discover" else "discover new music indie"
+            val query = if (!topArtist.isNullOrBlank()) "$topArtist similar artists songs" else "discover new music songs"
             val res = youtubeCatalog.search(query, page = 0)
             if (res is ProviderResult.Success) {
-                UnifiedTrackMerger.merge(res.data).take(12).forEach { rec ->
-                    val item = rec.toMixItem()
-                    if (seen.add(item.id)) items.add(item)
-                }
+                UnifiedTrackMerger.merge(res.data)
+                    .filter { isMusicSongCandidate(it.title, it.durationMs) }
+                    .take(15)
+                    .forEach { rec ->
+                        val item = rec.toMixItem()
+                        if (seen.add(item.id)) items.add(item)
+                    }
+            }
+        }
+
+        if (!includeOnline || items.size < 6) {
+            val unplayedLocal = allTracks.filter { it.uri !in playedUris && isMusicSongCandidate(it.title, it.durationMs) }
+            val prioritizedLocal = if (!topArtist.isNullOrBlank()) {
+                unplayedLocal.sortedByDescending { it.artist.equals(topArtist, ignoreCase = true) }
+            } else {
+                unplayedLocal.shuffled()
+            }
+            prioritizedLocal.take(8).forEach { trk ->
+                val item = trk.toMixItem()
+                if (seen.add(item.id)) items.add(item)
             }
         }
 
@@ -392,22 +406,24 @@ class SpotifyStyleDiscoveryEngine(
             val items = mutableListOf<DiscoveryMixItem>()
             val seen = mutableSetOf<String>()
 
-            val offline = recommendationEngine.getOfflineRecommendations(
-                currentTrack = seed,
-                allTracks = allTracks,
-                historyUris = playedUris.toList(),
-                favorites = favorites,
-                limit = 8,
-            )
-            offline.forEach { trk ->
-                val item = trk.toMixItem()
-                if (seen.add(item.id)) items.add(item)
+            if (includeOnline) {
+                val online = recommendationEngine.getOnlineRecommendations(seed, limit = 15)
+                online.filter { isMusicSongCandidate(it.title, it.durationMs) }.forEach { rec ->
+                    val item = rec.toMixItem()
+                    if (seen.add(item.id)) items.add(item)
+                }
             }
 
-            if (includeOnline) {
-                val online = recommendationEngine.getOnlineRecommendations(seed, limit = 10)
-                online.forEach { rec ->
-                    val item = rec.toMixItem()
+            if (!includeOnline || items.size < 4) {
+                val offline = recommendationEngine.getOfflineRecommendations(
+                    currentTrack = seed,
+                    allTracks = allTracks,
+                    historyUris = playedUris.toList(),
+                    favorites = favorites,
+                    limit = 8,
+                )
+                offline.filter { isMusicSongCandidate(it.title, it.durationMs) }.forEach { trk ->
+                    val item = trk.toMixItem()
                     if (seen.add(item.id)) items.add(item)
                 }
             }
@@ -448,4 +464,14 @@ class SpotifyStyleDiscoveryEngine(
     )
 
     private fun isArabicText(text: String): Boolean = text.any { it in '\u0600'..'\u06FF' }
+
+    private fun isMusicSongCandidate(title: String, durationMs: Long): Boolean {
+        if (durationMs > 12 * 60_000L) return false
+        val lower = title.lowercase()
+        val nonMusicMarkers = listOf(
+            "podcast", "audiobook", "full book", "lecture", "episode",
+            "بودكاست", "كتاب صوتي", "حلقة كاملة", "محاضرة",
+        )
+        return nonMusicMarkers.none { lower.contains(it) }
+    }
 }

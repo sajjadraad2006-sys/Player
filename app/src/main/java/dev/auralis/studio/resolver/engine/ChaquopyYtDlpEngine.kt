@@ -182,6 +182,21 @@ class ChaquopyYtDlpEngine(private val context: Context) {
         }
     }
 
+    /**
+     * Extracts subtitle/caption track URLs via Python yt-dlp (`extract_subtitles_json`).
+     */
+    fun extractSubtitlesJson(videoUrl: String): String {
+        ensurePythonInitialized()
+        val module = pythonModule ?: return """{"success":false,"tracks":[],"error":"Python module unavailable"}"""
+        return try {
+            val callMethod = module.javaClass.getMethod("callAttr", String::class.java, Array<Any>::class.java)
+            val result = callMethod.invoke(module, "extract_subtitles_json", arrayOf<Any>(videoUrl))
+            result?.toString() ?: """{"success":false,"tracks":[],"error":"Empty response"}"""
+        } catch (t: Throwable) {
+            """{"success":false,"tracks":[],"error":"${t.message?.replace("\"", "'") ?: "Unknown error"}"}"""
+        }
+    }
+
     private fun parseSourceUrl(requestJson: String): String {
         return try {
             val element = Json.parseToJsonElement(requestJson)

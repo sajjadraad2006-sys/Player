@@ -963,3 +963,56 @@ def inspect_source(request_json: str) -> str:
 def resolve_source(request_json: str) -> str:
     """Resolves fresh ephemeral resource lease for immediate playback/download. Strictly download=False."""
     return _execute_extraction(request_json, is_resolve=True)
+
+
+def extract_subtitles_json(video_url: str) -> str:
+    """Extracts subtitle & automatic caption track URLs (json3/srv3/vtt) via yt-dlp multi-client fallback."""
+    if yt_dlp is None:
+        return json.dumps({"success": False, "tracks": [], "error": "yt_dlp unavailable"})
+
+    url = (video_url or "").strip()
+    if not url:
+        return json.dumps({"success": False, "tracks": [], "error": "Empty video URL"})
+    if "://" not in url:
+        url = f"https://www.youtube.com/watch?v={url}"
+
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "noplaylist": True,
+        "skip_download": True,
+        "writesubtitles": True,
+        "writeautomaticsub": True,
+        "ignore_no_formats_error": True,
+        "socket_timeout": 15,
+    }
+    try:
+        info = _extract_with_client_fallback(url, opts)
+        if isinstance(info, dict) and info.get("entries"):
+            entries = [e for e in info["entries"] if e is not None]
+            if entries:
+                info = entries[0]
+        info_sanitized = yt_dlp.YoutubeDL.sanitize_info(info) if info else {}
+        tracks = []
+        for is_auto, key in ((False, "subtitles"), (True, "automatic_captions")):
+            sub_map = info_sanitized.get(key) or {}
+            if not isinstance(sub_map, dict):
+                continue
+            for lang, entries in sub_map.items():
+                if not isinstance(entries, list):
+                    continue
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    sub_url = entry.get("url")
+                    ext = (entry.get("ext") or "").lower()
+                    if sub_url and ext in ("json3", "srv3", "vtt", "ttml", "srv1", "srv2"):
+                        tracks.append({
+                            "lang": str(lang),
+                            "url": str(sub_url),
+                            "ext": ext,
+                            "isAuto": is_auto,
+                        })
+        return json.dumps({"success": True, "tracks": tracks})
+    except Exception as e:
+        return json.dumps({"success": False, "tracks": [], "error": str(e)})

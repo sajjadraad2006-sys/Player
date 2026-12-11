@@ -596,6 +596,12 @@
     <string name="podcast_cat_self_growth">Self-Growth</string>
     <string name="podcast_cat_arabic">Arabic Podcasts</string>
     <string name="podcast_cat_audiobooks">English Audiobooks</string>
+    <string name="podcast_cat_arabic_audiobooks">Arabic Audiobooks</string>
+    <string name="podcast_cat_classic_audiobooks">Classics &amp; Fiction</string>
+    <string name="podcast_tab_podcasts">Podcasts</string>
+    <string name="podcast_tab_audiobooks">Audiobooks</string>
+    <string name="audiobooks_hub_title">Audiobooks</string>
+    <string name="audiobooks_hub_subtitle">Full-length audiobooks, resume tracking &amp; offline transcripts</string>
     <string name="discovery_title">Discovery &amp; Smart Mixes</string>
     <string name="discovery_refresh">Refresh</string>
     <string name="discovery_daily_mixes">Daily Mixes</string>

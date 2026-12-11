@@ -262,17 +262,13 @@ fun BitChordNowPlayingSheet(
     }
 
     // Smooth 60fps interpolated position when Lyrics view is visible
-    var clockPositionMs by remember { mutableLongStateOf(playbackState.positionMs) }
-    LaunchedEffect(activeDeck, playbackState.isPlaying, playbackState.positionMs) {
-        if (activeDeck == BitChordPlayerDeck.LYRICS) {
-            while (isActive) {
-                clockPositionMs = lyricsClock.currentPositionMs()
-                withFrameMillis { }
-            }
-        } else {
-            clockPositionMs = playbackState.positionMs
-        }
-    }
+    val clockPositionMs = dev.auralis.studio.ui.experience.shared.rememberSmoothLyricsPositionMs(
+        positionMs = playbackState.positionMs,
+        isSynced = (activeDeck == BitChordPlayerDeck.LYRICS || playbackState.isPlaying) &&
+            (lyricsState is LyricsUiState.Found && lyricsState.lyrics.synced),
+        lyricsClock = lyricsClock,
+        trackKey = track.uri,
+    )
 
     val sleeveScale by animateFloatAsState(
         targetValue = if (playbackState.isPlaying) 1.0f else 0.88f,

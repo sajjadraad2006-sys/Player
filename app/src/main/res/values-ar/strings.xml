@@ -604,6 +604,12 @@
     <string name="podcast_cat_self_growth">تطوير الذات</string>
     <string name="podcast_cat_arabic">بودكاست عربي</string>
     <string name="podcast_cat_audiobooks">كتب صوتية إنجليزية</string>
+    <string name="podcast_cat_arabic_audiobooks">كتب صوتية عربية</string>
+    <string name="podcast_cat_classic_audiobooks">كلاسيكيات وروايات</string>
+    <string name="podcast_tab_podcasts">البودكاست</string>
+    <string name="podcast_tab_audiobooks">الكتب الصوتية</string>
+    <string name="audiobooks_hub_title">الكتب الصوتية</string>
+    <string name="audiobooks_hub_subtitle">كتب صوتية كاملة مع حفظ موضع الاستماع والنص دون إنترنت</string>
     <string name="discovery_title">الاكتشاف والخلطات الذكية</string>
     <string name="discovery_refresh">تحديث</string>
     <string name="discovery_daily_mixes">خلطاتك اليومية</string>

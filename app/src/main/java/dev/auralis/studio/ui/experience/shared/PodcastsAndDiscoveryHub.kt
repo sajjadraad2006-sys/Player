@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.OndemandVideo
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -188,6 +189,8 @@ private fun podcastCategoryLabel(category: PodcastCategory): String {
         PodcastCategory.SELF_GROWTH -> stringResource(R.string.podcast_cat_self_growth)
         PodcastCategory.ARABIC_PODCASTS -> stringResource(R.string.podcast_cat_arabic)
         PodcastCategory.ENGLISH_AUDIOBOOKS -> stringResource(R.string.podcast_cat_audiobooks)
+        PodcastCategory.ARABIC_AUDIOBOOKS -> stringResource(R.string.podcast_cat_arabic_audiobooks)
+        PodcastCategory.CLASSIC_AUDIOBOOKS -> stringResource(R.string.podcast_cat_classic_audiobooks)
     }
 }
 
@@ -223,11 +226,95 @@ fun PodcastsAndAudiobooksHub(
 ) {
     var localQuery by remember(searchQuery) { mutableStateOf(searchQuery) }
     val keyboard = LocalSoftwareKeyboardController.current
+    val showingAudiobooks = selectedCategory.isAudiobook
+    val visibleCategories = remember(showingAudiobooks) {
+        if (showingAudiobooks) PodcastCategory.audiobookCategories else PodcastCategory.podcastCategories
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        // Dedicated Podcasts vs Audiobooks Switcher
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = cardColor,
+            border = BorderStroke(1.dp, textColor.copy(alpha = 0.10f)),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Surface(
+                    onClick = {
+                        if (showingAudiobooks) {
+                            localQuery = ""
+                            onSelectCategory(PodcastCategory.TECHNOLOGY)
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (!showingAudiobooks) accentColor else Color.Transparent,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Podcasts,
+                            contentDescription = null,
+                            tint = if (!showingAudiobooks) Color.White else textColor.copy(alpha = 0.78f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.podcast_tab_podcasts),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (!showingAudiobooks) FontWeight.Bold else FontWeight.Medium,
+                            color = if (!showingAudiobooks) Color.White else textColor.copy(alpha = 0.78f),
+                            maxLines = 1,
+                        )
+                    }
+                }
+                Surface(
+                    onClick = {
+                        if (!showingAudiobooks) {
+                            localQuery = ""
+                            onSelectCategory(PodcastCategory.ARABIC_AUDIOBOOKS)
+                        }
+                    },
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (showingAudiobooks) accentColor else Color.Transparent,
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MenuBook,
+                            contentDescription = null,
+                            tint = if (showingAudiobooks) Color.White else textColor.copy(alpha = 0.78f),
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = stringResource(R.string.podcast_tab_audiobooks),
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = if (showingAudiobooks) FontWeight.Bold else FontWeight.Medium,
+                            color = if (showingAudiobooks) Color.White else textColor.copy(alpha = 0.78f),
+                            maxLines = 1,
+                        )
+                    }
+                }
+            }
+        }
+
         // Header + For You button
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -236,13 +323,13 @@ fun PodcastsAndAudiobooksHub(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = stringResource(R.string.podcasts_hub_title),
+                    text = stringResource(if (showingAudiobooks) R.string.audiobooks_hub_title else R.string.podcast_tab_podcasts),
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                     color = textColor,
                 )
                 Text(
-                    text = stringResource(R.string.podcasts_hub_subtitle),
+                    text = stringResource(if (showingAudiobooks) R.string.audiobooks_hub_subtitle else R.string.podcasts_hub_subtitle),
                     style = MaterialTheme.typography.bodySmall,
                     color = secondaryTextColor,
                 )
@@ -292,14 +379,14 @@ fun PodcastsAndAudiobooksHub(
             modifier = Modifier.fillMaxWidth(),
         )
 
-        // Category chips
+        // Category chips (scoped to Podcasts or Audiobooks)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PodcastCategory.entries.forEach { cat ->
+            visibleCategories.forEach { cat ->
                 val selected = cat == selectedCategory && searchQuery.isBlank()
                 FilterChip(
                     selected = selected,

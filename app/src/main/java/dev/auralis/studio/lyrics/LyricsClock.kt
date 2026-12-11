@@ -38,10 +38,12 @@ class LyricsClock(
         val now = nanoTimeProvider()
         val safePos = max(0L, positionMs)
         val safeSpeed = if (speed > 0.1f) speed else 1.0f
-        val effectivePos = if (this.isPlaying && isPlaying) {
+        val speedChanged = kotlin.math.abs(safeSpeed - this.playbackSpeed) > 0.01f
+        val effectivePos = if (this.isPlaying && isPlaying && !speedChanged) {
             val estimated = estimateAt(now)
-            // Suppress minor Binder/IPC backward jitter (< 350ms) so active-line boundaries never flicker.
-            if (safePos < estimated && (estimated - safePos) < 350L) estimated else safePos
+            // Suppress only tiny Binder/IPC backward jitter (< 100ms) at steady speed;
+            // larger deltas or speed changes snap immediately to the player's true position.
+            if (safePos < estimated && (estimated - safePos) < 100L) estimated else safePos
         } else {
             safePos
         }

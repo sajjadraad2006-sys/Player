@@ -606,6 +606,7 @@ fun LastWaveExperienceRoot(
                 LastWavePlayerHost(
                     track = currentTrack,
                     playbackState = playbackState,
+                    lyricsClock = viewModel.lyricsClock,
                     artworkPalette = artworkPalette,
                     isLiked = isLiked,
                     uiPrefs = uiPrefs,

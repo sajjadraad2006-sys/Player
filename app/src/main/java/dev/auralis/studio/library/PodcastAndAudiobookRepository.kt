@@ -10,6 +10,7 @@ import dev.auralis.studio.online.OnlineTrack
 import dev.auralis.studio.online.ProviderResult
 import dev.auralis.studio.online.UnifiedTrackMerger
 import dev.auralis.studio.online.YouTubeCatalogProvider
+import dev.auralis.studio.resolver.engine.ChaquopyYtDlpEngine
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -17,6 +18,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -39,13 +44,21 @@ enum class PodcastCategory(
     val displayName: String,
     val query: String,
     val kind: PodcastKind,
+    val isAudiobook: Boolean = false,
 ) {
-    TECHNOLOGY("technology", "Technology", "technology podcast full episode", PodcastKind.VIDEO_PODCAST),
-    HISTORY("history", "History", "history documentary podcast full episode", PodcastKind.PODCAST),
-    STORYTELLING("storytelling", "Storytelling", "storytelling podcast full episode", PodcastKind.PODCAST),
-    SELF_GROWTH("self_growth", "Self-Growth", "self improvement lecture podcast", PodcastKind.LECTURE),
-    ARABIC_PODCASTS("arabic_podcasts", "Arabic Podcasts", "بودكاست عربي حلقة كاملة", PodcastKind.VIDEO_PODCAST),
-    ENGLISH_AUDIOBOOKS("english_audiobooks", "English Audiobooks", "full audiobook english", PodcastKind.AUDIOBOOK),
+    TECHNOLOGY("technology", "Technology", "technology podcast full episode", PodcastKind.VIDEO_PODCAST, false),
+    HISTORY("history", "History", "history documentary podcast full episode", PodcastKind.PODCAST, false),
+    STORYTELLING("storytelling", "Storytelling", "storytelling podcast full episode", PodcastKind.PODCAST, false),
+    SELF_GROWTH("self_growth", "Self-Growth", "self improvement lecture podcast", PodcastKind.LECTURE, false),
+    ARABIC_PODCASTS("arabic_podcasts", "Arabic Podcasts", "بودكاست عربي حلقة كاملة", PodcastKind.VIDEO_PODCAST, false),
+    ENGLISH_AUDIOBOOKS("english_audiobooks", "English Audiobooks", "full audiobook english", PodcastKind.AUDIOBOOK, true),
+    ARABIC_AUDIOBOOKS("arabic_audiobooks", "Arabic Audiobooks", "كتاب صوتي كامل عربي", PodcastKind.AUDIOBOOK, true),
+    CLASSIC_AUDIOBOOKS("classic_audiobooks", "Classics & Fiction", "classic literature full audiobook", PodcastKind.AUDIOBOOK, true);
+
+    companion object {
+        val podcastCategories: List<PodcastCategory> get() = entries.filter { !it.isAudiobook }
+        val audiobookCategories: List<PodcastCategory> get() = entries.filter { it.isAudiobook }
+    }
 }
 
 @Serializable
@@ -135,7 +148,16 @@ class PodcastAndAudiobookRepository(
     private val storageDir: File,
     private val youtubeCatalog: YouTubeCatalogProvider? = null,
     private val captionsFetcher: suspend (Track, Boolean) -> YouTubeCaptionsClient.CaptionsResult? = { track, translateToArabic ->
-        YouTubeCaptionsClient().resolve(track, translateToArabic = translateToArabic)
+        val vid = extractYouTubeIdFromUri(track.uri)
+        if (vid.isNotBlank()) {
+            YouTubeCaptionsClient().fetchTranscript(
+                videoId = vid,
+                preferArabic = translateToArabic,
+                targetLang = if (translateToArabic) "ar" else null,
+            )
+        } else {
+            YouTubeCaptionsClient().resolve(track, translateToArabic = translateToArabic)
+        }
     },
     private val translator: suspend (List<LyricsLine>, String) -> List<LyricsLine> = { lines, targetLang ->
         LyricsTranslator.translateLines(lines, targetLang)
@@ -147,6 +169,22 @@ class PodcastAndAudiobookRepository(
     ) : this(
         storageDir = File(context.filesDir, "podcasts"),
         youtubeCatalog = youtubeCatalog,
+        captionsFetcher = { track, translateToArabic ->
+            val vid = extractYouTubeIdFromUri(track.uri)
+            val ytClient = YouTubeCaptionsClient()
+            if (vid.isNotBlank()) {
+                ytClient.fetchTranscript(
+                    videoId = vid,
+                    preferArabic = translateToArabic,
+                    targetLang = if (translateToArabic) "ar" else null,
+                    ytDlpCaptionFallback = { id ->
+                        extractCaptionsViaYtDlp(context, id)
+                    },
+                )
+            } else {
+                ytClient.resolve(track, translateToArabic = translateToArabic)
+            }
+        },
     )
 
     private val json = Json {
@@ -512,12 +550,50 @@ class PodcastAndAudiobookRepository(
     private fun inferCategoryFromQuery(query: String): PodcastCategory {
         val q = query.lowercase()
         return when {
+            q.any { it in '\u0600'..'\u06FF' } && (q.contains("كتاب") || q.contains("audiobook")) -> PodcastCategory.ARABIC_AUDIOBOOKS
+            q.contains("audiobook") || q.contains("book") || q.contains("كتاب") -> PodcastCategory.ENGLISH_AUDIOBOOKS
             q.any { it in '\u0600'..'\u06FF' } || q.contains("arabic") -> PodcastCategory.ARABIC_PODCASTS
-            q.contains("audiobook") || q.contains("book") -> PodcastCategory.ENGLISH_AUDIOBOOKS
             q.contains("history") -> PodcastCategory.HISTORY
             q.contains("story") -> PodcastCategory.STORYTELLING
             q.contains("growth") || q.contains("self") || q.contains("lecture") -> PodcastCategory.SELF_GROWTH
             else -> PodcastCategory.TECHNOLOGY
+        }
+    }
+
+    companion object {
+        internal fun extractYouTubeIdFromUri(uri: String): String {
+            val trimmed = uri.trim()
+            if (trimmed.isBlank()) return ""
+            val vParam = Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(trimmed)?.groupValues?.getOrNull(1)
+            if (!vParam.isNullOrBlank()) return vParam
+            val shortLink = Regex("youtu\\.be/([A-Za-z0-9_-]{6,})").find(trimmed)?.groupValues?.getOrNull(1)
+            if (!shortLink.isNullOrBlank()) return shortLink
+            if (!trimmed.contains("://") && !trimmed.contains("/")) return trimmed
+            return ""
+        }
+
+        private fun extractCaptionsViaYtDlp(
+            context: Context,
+            videoId: String,
+        ): List<YouTubeCaptionsClient.CaptionTrackInfo> {
+            return runCatching {
+                val engine = ChaquopyYtDlpEngine(context.applicationContext)
+                val rawJson = engine.extractSubtitlesJson("https://www.youtube.com/watch?v=$videoId")
+                val root = Json { ignoreUnknownKeys = true; isLenient = true }.parseToJsonElement(rawJson).jsonObject
+                val ok = root["success"]?.jsonPrimitive?.contentOrNull == "true"
+                if (!ok) return emptyList()
+                val arr = root["tracks"]?.jsonArray ?: return emptyList()
+                arr.mapNotNull { el ->
+                    val obj = el.jsonObject
+                    val url = obj["url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+                    val lang = obj["lang"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    YouTubeCaptionsClient.CaptionTrackInfo(
+                        baseUrl = url,
+                        lang = lang,
+                        isArabic = lang.startsWith("ar", ignoreCase = true),
+                    )
+                }
+            }.getOrElse { emptyList() }
         }
     }
 }

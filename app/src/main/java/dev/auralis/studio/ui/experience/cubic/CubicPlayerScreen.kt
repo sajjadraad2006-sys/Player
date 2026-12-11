@@ -218,24 +218,19 @@ fun CubicPlayerScreen(
     var dragDownAccum by remember { mutableFloatStateOf(0f) }
 
     // Smooth interpolated position via LyricsClock
-    var livePosMs by remember(positionMs) { mutableLongStateOf(positionMs) }
-    LaunchedEffect(isPlaying, positionMs) {
-        if (!isPlaying) {
-            livePosMs = positionMs
-            return@LaunchedEffect
-        }
-        while (true) {
-            withFrameNanos { livePosMs = lyricsClock.currentPositionMs() }
-            delay(32L)
-        }
-    }
+    val foundLyrics = (lyricsState as? LyricsUiState.Found)?.lyrics
+    val livePosMs = dev.auralis.studio.ui.experience.shared.rememberSmoothLyricsPositionMs(
+        positionMs = positionMs,
+        isSynced = isPlaying && (foundLyrics?.synced == true),
+        lyricsClock = lyricsClock,
+        trackKey = track?.uri,
+    )
 
     val safeDuration = durationMs.coerceAtLeast(1L)
     var userScrubFraction by remember { mutableStateOf<Float?>(null) }
     val progressFraction = userScrubFraction ?: (livePosMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
     val displayPosMs = userScrubFraction?.let { (it * safeDuration).toLong() } ?: livePosMs
 
-    val foundLyrics = (lyricsState as? LyricsUiState.Found)?.lyrics
     val activeLyricIndex = remember(foundLyrics, displayPosMs) {
         foundLyrics?.activeIndex(displayPosMs) ?: -1
     }

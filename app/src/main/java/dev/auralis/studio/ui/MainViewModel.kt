@@ -739,7 +739,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     durationMs = state.durationMs.takeIf { it > 0L } ?: activeTrack?.durationMs ?: 0L,
                     isPlaying = state.isPlaying,
                 )
-                lyricsClock.update(state.positionMs, state.isPlaying, audioConfig.value.speed)
+                val effectiveSpeed = when {
+                    kotlin.math.abs(state.playbackSpeed - 1.0f) > 0.01f -> state.playbackSpeed
+                    audioConfig.value.dspEnabled && kotlin.math.abs(audioConfig.value.speed - 1.0f) > 0.01f -> audioConfig.value.speed
+                    else -> state.playbackSpeed
+                }
+                lyricsClock.update(state.positionMs, state.isPlaying, effectiveSpeed)
+                if (_discoveryFeed.value.dailyMixes.isEmpty() && !_isLoadingDiscovery.value) {
+                    refreshDiscoveryFeed(includeOnline = true)
+                }
 
                 val currentUri = state.currentMediaItem?.mediaId
                 val nowMs = System.currentTimeMillis()
@@ -1713,7 +1721,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateDspSkipSilence(enabled: Boolean) = audioDspController.setSkipSilenceEnabled(enabled)
     fun updateDspCrossfadeSeconds(seconds: Int) = audioDspController.setCrossfadeSeconds(seconds)
     fun updateDspAutomixEnabled(enabled: Boolean) = audioDspController.setAutomixEnabled(enabled)
-    fun updateDspSpeed(speed: Float) = audioDspController.setSpeed(speed)
+    fun updateDspSpeed(speed: Float) {
+        audioDspController.setSpeed(speed)
+        lyricsClock.onSpeedChanged(audioDspController.state.value.speed, playbackState.value.positionMs)
+    }
     fun updateDspPitch(pitch: Float) = audioDspController.setPitch(pitch)
     fun updateDspBalance(balance: Float) = audioDspController.setBalanceLR(balance)
     fun updateDspState(transform: (AudioDspState) -> AudioDspState) = audioDspController.updateState(transform)

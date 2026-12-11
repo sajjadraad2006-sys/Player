@@ -177,6 +177,7 @@ private enum class PlayerPaneMode {
 fun LastWavePlayerHost(
     track: Track?,
     playbackState: PlaybackUiState,
+    lyricsClock: dev.auralis.studio.lyrics.LyricsClock? = null,
     artworkPalette: ArtworkVisualPalette,
     isLiked: Boolean,
     uiPrefs: ExperienceUiPreferences,
@@ -509,6 +510,7 @@ fun LastWavePlayerHost(
                             ModernLyricsView(
                                 lyricsState = lyricsState,
                                 positionMs = positionMs,
+                                lyricsClock = lyricsClock,
                                 lyricsStyle = uiPrefs.lyricsStyle,
                                 fontScale = uiPrefs.lyricsFontScale,
                                 onStyleChange = { st -> onUpdateUiPrefs { it.withUnifiedLyrics(st) } },
@@ -1259,6 +1261,7 @@ fun AppleMusicQualityBadge(
 fun ModernLyricsView(
     lyricsState: LyricsUiState,
     positionMs: Long,
+    lyricsClock: dev.auralis.studio.lyrics.LyricsClock? = null,
     lyricsStyle: LastWaveLyricsStyle,
     fontScale: Float,
     onStyleChange: (LastWaveLyricsStyle) -> Unit,
@@ -1382,7 +1385,13 @@ fun ModernLyricsView(
                 val syncedLyrics = remember(lyricsState.lyrics) {
                     lyricsState.lyrics.withSynthesizedWordTimings()
                 }
-                val activeIdx = syncedLyrics.activeIndex(positionMs)
+                val smoothPositionMs = dev.auralis.studio.ui.experience.shared.rememberSmoothLyricsPositionMs(
+                    positionMs = positionMs,
+                    isSynced = syncedLyrics.synced,
+                    lyricsClock = lyricsClock,
+                    trackKey = syncedLyrics.source to syncedLyrics.lines.size,
+                )
+                val activeIdx = syncedLyrics.activeIndex(smoothPositionMs)
                 val listState = rememberLazyListState()
                 var autoFollow by remember(syncedLyrics.source, syncedLyrics.lines.size) { mutableStateOf(true) }
 
@@ -1457,8 +1466,8 @@ fun ModernLyricsView(
                                 if (isActive && line.hasWordTiming) {
                                     val styled = dev.auralis.studio.ui.experience.shared.buildKaraokeLineAnnotatedString(
                                         line = line,
-                                        activeWordIdx = syncedLyrics.activeWordIndex(idx, positionMs),
-                                        positionMs = positionMs,
+                                        activeWordIdx = syncedLyrics.activeWordIndex(idx, smoothPositionMs),
+                                        positionMs = smoothPositionMs,
                                         offsetMs = syncedLyrics.offsetMs,
                                         activeColor = MaterialTheme.colorScheme.primary,
                                         passedColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.82f),

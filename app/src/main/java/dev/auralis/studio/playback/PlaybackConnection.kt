@@ -34,6 +34,7 @@ data class PlaybackUiState(
     val repeatMode: Int = Player.REPEAT_MODE_OFF,
     val queue: List<MediaItem> = emptyList(),
     val currentIndex: Int = 0,
+    val playbackSpeed: Float = 1.0f,
     val error: String? = null,
 )
 
@@ -224,6 +225,7 @@ class PlaybackConnection(
             repeatMode = player.repeatMode,
             queue = queue,
             currentIndex = player.currentMediaItemIndex.coerceAtLeast(0),
+            playbackSpeed = player.playbackParameters.speed.takeIf { it > 0.1f } ?: 1.0f,
             error = _state.value.error,
         )
     }

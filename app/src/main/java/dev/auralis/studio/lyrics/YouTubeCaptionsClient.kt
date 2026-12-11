@@ -87,13 +87,19 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
         videoId: String,
         preferArabic: Boolean = false,
         targetLang: String? = null,
+        ytDlpCaptionFallback: (suspend (String) -> List<CaptionTrackInfo>)? = null,
     ): CaptionsResult? = withContext(Dispatchers.IO) {
         val cleanId = videoId.trim()
         if (cleanId.isBlank()) return@withContext null
 
         try {
-            // 1. Try timed caption tracks (VISIONOS, ANDROID_VR, WEB)
+            // 1. Try timed caption tracks (VISIONOS, IOS, ANDROID_VR, TVHTML5, WEB, watch HTML)
+            //    and fall back to yt-dlp subtitle extraction when Innertube/HTML yields nothing.
             val trackInfo = fetchCaptionTrackInfo(cleanId, preferArabic = preferArabic)
+                ?: ytDlpCaptionFallback?.invoke(cleanId)?.let { tracks ->
+                    tracks.firstOrNull { if (preferArabic) it.isArabic else !it.isArabic }
+                        ?: tracks.firstOrNull()
+                }
             if (trackInfo != null && trackInfo.baseUrl.isNotBlank()) {
                 val originalLines = fetchAndParseCaptions(trackInfo.baseUrl)
                 if (originalLines.isNotEmpty()) {
@@ -340,6 +346,22 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
                 osVersion = "12L",
             ),
             ClientConfig(
+                name = "IOS",
+                version = "19.29.1",
+                clientId = "5",
+                ua = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)",
+                deviceMake = "Apple",
+                deviceModel = "iPhone16,2",
+                osName = "iPhone",
+                osVersion = "17.5.1.21F90",
+            ),
+            ClientConfig(
+                name = "TVHTML5",
+                version = "7.20240724.13.00",
+                clientId = "7",
+                ua = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+            ),
+            ClientConfig(
                 name = "WEB",
                 version = "2.20240901.00.00",
                 clientId = "1",
@@ -385,6 +407,26 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
                 if (bestTrack != null) return bestTrack
             } catch (_: Exception) {}
         }
+
+        // Fallback: parse captionTracks directly from watch page HTML
+        try {
+            val watchResp = client.get("https://www.youtube.com/watch?v=$videoId&hl=en") {
+                header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+                header("Accept-Language", "en-US,en;q=0.9,ar;q=0.8")
+            }
+            if (watchResp.status.isSuccess()) {
+                val html = watchResp.bodyAsText()
+                val match = Regex("\"captionTracks\"\\s*:\\s*(\\[.*?\\])").find(html)
+                val rawArray = match?.groupValues?.getOrNull(1)
+                if (!rawArray.isNullOrBlank()) {
+                    val captions = json.parseToJsonElement(rawArray).jsonArray
+                    if (captions.isNotEmpty()) {
+                        val bestTrack = selectBestCaptionTrack(captions, preferArabic)
+                        if (bestTrack != null) return bestTrack
+                    }
+                }
+            }
+        } catch (_: Exception) {}
 
         return null
     }
