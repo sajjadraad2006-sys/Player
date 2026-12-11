@@ -31,7 +31,6 @@ class AppContainer(context: Context) {
     val library     = MediaStoreMusicRepository(context)
     val safLibrary  = SafMusicRepository(context)
     val pcmAudioTap = PcmAudioTap()
-    val lyrics = LyricsRepository(context, database.lyricsDao(), LrclibClient(), networkMonitor)
     val audiusProvider = AudiusClient(BuildConfig.AUDIUS_API_KEY)
     val jamendoProvider = JamendoClient(BuildConfig.JAMENDO_CLIENT_ID)
     val itunesProvider = ITunesCatalogProvider()
@@ -39,6 +38,30 @@ class AppContainer(context: Context) {
     val youtubeProvider = dev.auralis.studio.online.YouTubeCatalogProvider(
         apiKey = BuildConfig.YOUTUBE_API_KEY,
         enableWebFallback = true,
+    )
+    val podcastRepository = dev.auralis.studio.library.PodcastAndAudiobookRepository(
+        context = context,
+        youtubeCatalog = youtubeProvider,
+    )
+    val lyrics = LyricsRepository(
+        context = context,
+        dao = database.lyricsDao(),
+        lrclib = LrclibClient(),
+        networkMonitor = networkMonitor,
+        ytDlpCaptionFallback = { videoId ->
+            dev.auralis.studio.library.PodcastAndAudiobookRepository.extractCaptionsViaYtDlp(context, videoId)
+        },
+        offlineTranscriptLoader = { mediaId ->
+            podcastRepository.loadOfflineTranscript(mediaId)?.let { saved ->
+                if (saved.lines.isNotEmpty()) {
+                    dev.auralis.studio.core.model.SyncedLyrics(
+                        lines = saved.lines,
+                        synced = saved.lines.any { it.timeMs >= 0L },
+                        source = dev.auralis.studio.core.model.LyricsSource.YOUTUBE_CAPTIONS,
+                    )
+                } else null
+            }
+        },
     )
     val musicProviders = MusicProviderRegistry(
         catalogProviders = listOf(youtubeProvider),
@@ -54,10 +77,6 @@ class AppContainer(context: Context) {
     val smartRecommendationEngine = dev.auralis.studio.library.SmartRecommendationEngine(
         unifiedSearch = unifiedSearch,
         networkMonitor = networkMonitor,
-        youtubeCatalog = youtubeProvider,
-    )
-    val podcastRepository = dev.auralis.studio.library.PodcastAndAudiobookRepository(
-        context = context,
         youtubeCatalog = youtubeProvider,
     )
     val discoveryEngine = dev.auralis.studio.library.SpotifyStyleDiscoveryEngine(

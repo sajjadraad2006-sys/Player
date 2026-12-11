@@ -28,6 +28,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.CheckCircle
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.rounded.Radio
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Translate
+import coil.compose.SubcomposeAsyncImage
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -334,20 +336,36 @@ fun PodcastsAndAudiobooksHub(
                     color = secondaryTextColor,
                 )
             }
-            OutlinedButton(
-                onClick = onLoadPersonalized,
-                shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = accentColor, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(5.dp))
-                Text(
-                    text = stringResource(R.string.podcasts_personalized),
-                    color = accentColor,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                )
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = {
+                        localQuery = ""
+                        onSelectCategory(selectedCategory)
+                    },
+                    modifier = Modifier.size(34.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = stringResource(R.string.discovery_refresh),
+                        tint = textColor,
+                        modifier = Modifier.size(19.dp),
+                    )
+                }
+                OutlinedButton(
+                    onClick = onLoadPersonalized,
+                    shape = RoundedCornerShape(999.dp),
+                    border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                ) {
+                    Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = accentColor, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = stringResource(R.string.podcasts_personalized),
+                        color = accentColor,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
             }
         }
 
@@ -844,6 +862,27 @@ fun SpotifyDiscoverySection(
     secondaryTextColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     modifier: Modifier = Modifier,
 ) {
+    var selectedMixForDetail by remember { mutableStateOf<DiscoveryMix?>(null) }
+
+    selectedMixForDetail?.let { detailMix ->
+        DiscoveryMixDetailDialog(
+            mix = detailMix,
+            accentColor = accentColor,
+            onDismiss = { selectedMixForDetail = null },
+            onPlayTrack = { idx ->
+                selectedMixForDetail = null
+                onPlayMix(detailMix, idx)
+            },
+            onSaveMix = { onSaveMixAsPlaylist(detailMix) },
+            onStartSmartRadio = {
+                selectedMixForDetail = null
+                onStartSmartRadio()
+            },
+            onPlayNextLocal = onPlayNextLocal,
+            onPlayNextOnline = onPlayNextOnline,
+        )
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -912,12 +951,15 @@ fun SpotifyDiscoverySection(
                     fontWeight = FontWeight.SemiBold,
                     color = textColor,
                 )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(feed.dailyMixes, key = { it.id }) { mix ->
                         DiscoveryMixCard(
                             mix = mix,
+                            onOpenMix = { selectedMixForDetail = mix },
                             onPlay = { onPlayMix(mix, 0) },
                             onSave = { onSaveMixAsPlaylist(mix) },
+                            textColor = textColor,
+                            secondaryTextColor = secondaryTextColor,
                         )
                     }
                 }
@@ -926,12 +968,15 @@ fun SpotifyDiscoverySection(
             // Discover Weekly & Fresh Finds
             val spotlights = listOfNotNull(feed.discoverWeekly, feed.freshFinds)
             if (spotlights.isNotEmpty()) {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(spotlights, key = { it.id }) { mix ->
                         DiscoveryMixCard(
                             mix = mix,
+                            onOpenMix = { selectedMixForDetail = mix },
                             onPlay = { onPlayMix(mix, 0) },
                             onSave = { onSaveMixAsPlaylist(mix) },
+                            textColor = textColor,
+                            secondaryTextColor = secondaryTextColor,
                         )
                     }
                 }
@@ -985,75 +1030,214 @@ fun SpotifyDiscoverySection(
 }
 
 @Composable
+private fun SpotifyArtworkTile(
+    item: DiscoveryMixItem?,
+    fallbackTitle: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier,
+) {
+    val rawUri = item?.artworkUrl?.takeIf { it.isNotBlank() }
+        ?: item?.localTrack?.artworkUri?.takeIf { it.isNotBlank() }
+    val model: Any? = remember(rawUri) {
+        when {
+            rawUri.isNullOrBlank() -> null
+            rawUri.startsWith("content://") -> android.net.Uri.parse(rawUri)
+            rawUri.startsWith("file://") -> {
+                val p = android.net.Uri.parse(rawUri).path
+                if (p != null) java.io.File(p) else android.net.Uri.parse(rawUri)
+            }
+            else -> rawUri
+        }
+    }
+    val seedHue = remember(fallbackTitle) {
+        val h = kotlin.math.abs(fallbackTitle.hashCode())
+        Color(
+            red = ((h and 0x7F) + 45) / 255f,
+            green = (((h shr 7) and 0x7F) + 45) / 255f,
+            blue = (((h shr 14) and 0x7F) + 75) / 255f,
+        )
+    }
+
+    @Composable
+    fun FallbackCover() {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.linearGradient(listOf(accentColor.copy(alpha = 0.85f), seedHue))),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MusicNote,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.90f),
+                    modifier = Modifier.size(28.dp),
+                )
+                val initial = fallbackTitle.trim().take(2).uppercase()
+                if (initial.isNotBlank()) {
+                    Text(
+                        text = initial,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Black,
+                        color = Color.White.copy(alpha = 0.88f),
+                    )
+                }
+            }
+        }
+    }
+
+    Box(modifier = modifier) {
+        if (model == null) {
+            FallbackCover()
+        } else {
+            SubcomposeAsyncImage(
+                model = model,
+                contentDescription = fallbackTitle,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+                loading = { FallbackCover() },
+                error = { FallbackCover() },
+            )
+        }
+    }
+}
+
+@Composable
 private fun DiscoveryMixCard(
     mix: DiscoveryMix,
+    onOpenMix: () -> Unit,
     onPlay: () -> Unit,
     onSave: () -> Unit,
+    textColor: Color = MaterialTheme.colorScheme.onSurface,
+    secondaryTextColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
 ) {
     val startColor = parseHexColorSafe(mix.accentHex, MaterialTheme.colorScheme.primary)
     val endColor = parseHexColorSafe(mix.secondaryHex, MaterialTheme.colorScheme.surfaceVariant)
+    val coverItems = remember(mix.items) { mix.items.distinctBy { it.artworkUrl }.take(4) }
 
-    Box(
+    Column(
         modifier = Modifier
-            .width(190.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .background(Brush.linearGradient(listOf(startColor, endColor)))
-            .clickable(onClick = onPlay)
-            .padding(12.dp),
+            .width(156.dp)
+            .clickable(onClick = onOpenMix),
+        verticalArrangement = Arrangement.spacedBy(7.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = mix.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
+        Box(
+            modifier = Modifier
+                .size(156.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Brush.linearGradient(listOf(startColor, endColor))),
+        ) {
+            if (coverItems.size >= 4) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        SpotifyArtworkTile(coverItems[0], coverItems[0].title, startColor, Modifier.weight(1f).fillMaxSize())
+                        SpotifyArtworkTile(coverItems[1], coverItems[1].title, endColor, Modifier.weight(1f).fillMaxSize())
+                    }
+                    Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        SpotifyArtworkTile(coverItems[2], coverItems[2].title, endColor, Modifier.weight(1f).fillMaxSize())
+                        SpotifyArtworkTile(coverItems[3], coverItems[3].title, startColor, Modifier.weight(1f).fillMaxSize())
+                    }
+                }
+            } else {
+                SpotifyArtworkTile(
+                    item = coverItems.firstOrNull(),
+                    fallbackTitle = mix.title,
+                    accentColor = startColor,
+                    modifier = Modifier.fillMaxSize(),
                 )
-                IconButton(onClick = onSave, modifier = Modifier.size(28.dp)) {
+            }
+
+            // Spotify-style gradient bottom strip + Mix Title + Play button
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.BottomStart)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.82f)),
+                        ),
+                    )
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = mix.title,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Surface(
+                        onClick = onPlay,
+                        shape = CircleShape,
+                        color = startColor,
+                        modifier = Modifier.size(30.dp),
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Rounded.PlayArrow,
+                                contentDescription = stringResource(R.string.discovery_play_mix),
+                                tint = Color.White,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Bottom Spotify color accent bar
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .align(Alignment.BottomCenter)
+                    .background(startColor),
+            )
+
+            // Save Mix pill top-right
+            Surface(
+                onClick = onSave,
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.52f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .size(28.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.PlaylistAdd,
                         contentDescription = stringResource(R.string.discovery_save_mix),
                         tint = Color.White,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(16.dp),
                     )
                 }
             }
-            Text(
-                text = mix.subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = Color.White.copy(alpha = 0.84f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.discovery_tracks_count, mix.items.size),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White.copy(alpha = 0.78f),
-                )
-                Surface(
-                    onClick = onPlay,
-                    shape = CircleShape,
-                    color = Color.White.copy(alpha = 0.22f),
-                    modifier = Modifier.size(30.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = stringResource(R.string.discovery_play_mix), tint = Color.White, modifier = Modifier.size(18.dp))
-                    }
-                }
-            }
         }
+
+        Text(
+            text = mix.subtitle,
+            style = MaterialTheme.typography.bodySmall,
+            color = secondaryTextColor,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = stringResource(R.string.discovery_tracks_count, mix.items.size),
+            style = MaterialTheme.typography.labelSmall,
+            color = textColor.copy(alpha = 0.65f),
+            maxLines = 1,
+        )
     }
 }
 
@@ -1068,55 +1252,236 @@ private fun DiscoveryShelfItemCard(
     textColor: Color,
     secondaryTextColor: Color,
 ) {
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = cardColor,
-        border = BorderStroke(1.dp, textColor.copy(alpha = 0.08f)),
+    val isOnline = item.onlineRecording != null
+    Column(
         modifier = Modifier
-            .width(156.dp)
+            .width(136.dp)
             .clickable { onPlay(index) },
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Column(
-            modifier = Modifier.padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+        Box(
+            modifier = Modifier
+                .size(136.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(cardColor),
         ) {
-            AsyncImage(
-                model = item.artworkUrl,
-                contentDescription = item.title,
-                contentScale = ContentScale.Crop,
+            SpotifyArtworkTile(
+                item = item,
+                fallbackTitle = item.title,
+                accentColor = accentColor,
+                modifier = Modifier.fillMaxSize(),
+            )
+            // Subtle Online / Offline badge
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color.Black.copy(alpha = 0.62f),
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .height(92.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(accentColor.copy(alpha = 0.16f)),
-            )
-            Text(
-                text = item.title,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = textColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = item.artist,
-                style = MaterialTheme.typography.labelSmall,
-                color = secondaryTextColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .align(Alignment.BottomStart)
+                    .padding(6.dp),
             ) {
-                TextButton(
-                    onClick = onPlayNext,
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                Text(
+                    text = stringResource(if (isOnline) R.string.discovery_online_badge else R.string.discovery_offline_badge),
+                    style = MaterialTheme.typography.labelSmall,
+                    fontSize = 9.sp,
+                    color = if (isOnline) Color(0xFF38BDF8) else Color(0xFF4ADE80),
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
+            // Compact Play Next button top-right
+            Surface(
+                onClick = onPlayNext,
+                shape = CircleShape,
+                color = Color.Black.copy(alpha = 0.60f),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp)
+                    .size(28.dp),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                        contentDescription = stringResource(R.string.play_next),
+                        tint = Color.White,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+        }
+        Text(
+            text = item.title,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.SemiBold,
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = item.artist,
+            style = MaterialTheme.typography.labelSmall,
+            color = secondaryTextColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun DiscoveryMixDetailDialog(
+    mix: DiscoveryMix,
+    accentColor: Color,
+    onDismiss: () -> Unit,
+    onPlayTrack: (Int) -> Unit,
+    onSaveMix: () -> Unit,
+    onStartSmartRadio: () -> Unit,
+    onPlayNextLocal: (Track) -> Unit,
+    onPlayNextOnline: (CanonicalRecording) -> Unit,
+) {
+    val mixAccent = parseHexColorSafe(mix.accentHex, accentColor)
+    val mixSecondary = parseHexColorSafe(mix.secondaryHex, MaterialTheme.colorScheme.surface)
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .heightIn(min = 380.dp, max = 660.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Spotify-style gradient hero header
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Brush.verticalGradient(listOf(mixAccent.copy(alpha = 0.88f), mixSecondary)))
+                        .padding(16.dp),
                 ) {
-                    Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.play_next), style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = mix.title,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(onClick = onDismiss) {
+                                Icon(Icons.Rounded.Close, contentDescription = null, tint = Color.White)
+                            }
+                        }
+                        Text(
+                            text = mix.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.85f),
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onPlayTrack(0) },
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black),
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.discovery_play_mix), fontWeight = FontWeight.Bold)
+                            }
+                            OutlinedButton(
+                                onClick = onSaveMix,
+                                shape = RoundedCornerShape(999.dp),
+                                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.65f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.PlaylistAdd, contentDescription = null, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(stringResource(R.string.discovery_save_mix))
+                            }
+                            IconButton(onClick = onStartSmartRadio) {
+                                Icon(Icons.Rounded.Radio, contentDescription = stringResource(R.string.discovery_smart_radio), tint = Color.White)
+                            }
+                        }
+                    }
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f),
+                    contentPadding = PaddingValues(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(mix.items.size) { idx ->
+                        val item = mix.items[idx]
+                        val isOnline = item.onlineRecording != null
+                        Surface(
+                            onClick = { onPlayTrack(idx) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                SpotifyArtworkTile(
+                                    item = item,
+                                    fallbackTitle = item.title,
+                                    accentColor = mixAccent,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .clip(RoundedCornerShape(8.dp)),
+                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = item.title,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = item.artist,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false),
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = (if (isOnline) Color(0xFF38BDF8) else Color(0xFF22C55E)).copy(alpha = 0.16f),
+                                        ) {
+                                            Text(
+                                                text = stringResource(if (isOnline) R.string.discovery_online_badge else R.string.discovery_offline_badge),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontSize = 10.sp,
+                                                color = if (isOnline) Color(0xFF38BDF8) else Color(0xFF22C55E),
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        item.localTrack?.let(onPlayNextLocal)
+                                            ?: item.onlineRecording?.let(onPlayNextOnline)
+                                    },
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                        contentDescription = stringResource(R.string.play_next),
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

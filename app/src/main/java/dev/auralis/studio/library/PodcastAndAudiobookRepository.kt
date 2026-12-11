@@ -204,15 +204,81 @@ class PodcastAndAudiobookRepository(
     @Volatile
     private var chaptersCache: MutableMap<String, List<PodcastChapter>>? = null
 
+    private val refreshCounter = java.util.concurrent.atomic.AtomicInteger(0)
+
     suspend fun fetchCategoryEpisodes(
         category: PodcastCategory,
         page: Int = 0,
         limit: Int = 20,
+        forceRefresh: Boolean = false,
     ): List<PodcastEpisode> = withContext(Dispatchers.IO) {
         val catalog = youtubeCatalog ?: return@withContext emptyList()
-        val result = catalog.search(category.query, page)
-        if (result !is ProviderResult.Success) return@withContext emptyList()
-        enrichEpisodes(result.data.take(limit), category, category.kind)
+        val queries = rotatedQueriesFor(category, forceRefresh)
+        val collected = mutableListOf<PodcastEpisode>()
+        val seenIds = mutableSetOf<String>()
+        for (q in queries) {
+            if (collected.size >= limit) break
+            val result = catalog.search(q, page)
+            if (result is ProviderResult.Success) {
+                val enriched = enrichEpisodes(result.data, category, category.kind)
+                for (ep in enriched) {
+                    if (seenIds.add(ep.videoId)) {
+                        collected.add(ep)
+                        if (collected.size >= limit) break
+                    }
+                }
+            }
+        }
+        collected
+    }
+
+    private fun rotatedQueriesFor(category: PodcastCategory, forceRefresh: Boolean): List<String> {
+        val tick = if (forceRefresh) refreshCounter.incrementAndGet() else refreshCounter.get()
+        val variants = when (category) {
+            PodcastCategory.TECHNOLOGY -> listOf(
+                "technology podcast full episode 2026",
+                "latest tech AI podcast episode",
+                "software engineering podcast interview",
+            )
+            PodcastCategory.HISTORY -> listOf(
+                "history documentary podcast full episode",
+                "world history podcast new episode",
+                "ancient history storytelling podcast",
+            )
+            PodcastCategory.STORYTELLING -> listOf(
+                "storytelling podcast full episode",
+                "true stories documentary podcast 2026",
+                "mystery storytelling podcast episode",
+            )
+            PodcastCategory.SELF_GROWTH -> listOf(
+                "self improvement podcast full episode 2026",
+                "psychology mindset podcast interview",
+                "productivity habits lecture podcast",
+            )
+            PodcastCategory.ARABIC_PODCASTS -> listOf(
+                "بودكاست عربي حلقة جديدة 2026",
+                "بودكاست عربي حوار كامل",
+                "أفضل بودكاست عربي ثقافي وتقني",
+            )
+            PodcastCategory.ENGLISH_AUDIOBOOKS -> listOf(
+                "full audiobook english unabridged",
+                "bestselling audiobook full length",
+                "philosophy psychology full audiobook",
+            )
+            PodcastCategory.ARABIC_AUDIOBOOKS -> listOf(
+                "كتاب صوتي كامل عربي",
+                "رواية صوتية كاملة باللغة العربية",
+                "ملخص وكتاب صوتي عربي كامل",
+            )
+            PodcastCategory.CLASSIC_AUDIOBOOKS -> listOf(
+                "classic literature full audiobook",
+                "sherlock holmes full audiobook",
+                "classic fiction audiobook unabridged",
+            )
+        }
+        val primary = if (tick == 0) category.query else variants[kotlin.math.abs(tick) % variants.size]
+        val secondary = if (tick == 0) variants[0] else category.query
+        return listOf(primary, secondary).distinct()
     }
 
     suspend fun fetchPersonalizedRecommendations(
@@ -221,14 +287,23 @@ class PodcastAndAudiobookRepository(
         limit: Int = 20,
     ): List<PodcastEpisode> = withContext(Dispatchers.IO) {
         val catalog = youtubeCatalog ?: return@withContext emptyList()
+        val tick = refreshCounter.incrementAndGet()
+        val freshSeeds = listOf(
+            "latest podcast episode 2026",
+            "بودكاست عربي جديد 2026",
+            "trending science tech podcast full",
+            "popular audiobook full english",
+        )
+        val rotatedFresh = freshSeeds[kotlin.math.abs(tick) % freshSeeds.size]
         val queries = buildList {
             recentTopics.filter { it.isNotBlank() }.take(3).forEach { topic ->
-                add("$topic podcast")
+                add("$topic podcast latest")
             }
             historyTitles.filter { it.isNotBlank() }.take(2).forEach { title ->
                 add("$title podcast episode")
             }
-            if (isEmpty()) {
+            add(rotatedFresh)
+            if (size < 2) {
                 add(PodcastCategory.TECHNOLOGY.query)
                 add(PodcastCategory.ARABIC_PODCASTS.query)
             }
@@ -572,7 +647,7 @@ class PodcastAndAudiobookRepository(
             return ""
         }
 
-        private fun extractCaptionsViaYtDlp(
+        fun extractCaptionsViaYtDlp(
             context: Context,
             videoId: String,
         ): List<YouTubeCaptionsClient.CaptionTrackInfo> {

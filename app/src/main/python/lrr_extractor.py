@@ -1056,7 +1056,7 @@ def extract_subtitles_json(video_url: str) -> str:
 
     tracks = []
     last_error = None
-    for client in ("web", "ios", "tv", "android_vr", "default"):
+    for client in ("visionos", "default", "ios", "web", "tv"):
         attempt_opts = dict(base_opts)
         if client != "default":
             attempt_opts["extractor_args"] = {"youtube": {"player_client": [client]}}

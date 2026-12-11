@@ -15,6 +15,8 @@ import dev.auralis.studio.core.database.DownloadsDao
 import dev.auralis.studio.core.model.Track
 import dev.auralis.studio.online.OnlineTrack
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -208,13 +210,26 @@ class DownloadIngestionManager(
             }
             val httpRequest = requestBuilder.build()
 
-            var response = okHttpClient.newCall(httpRequest).execute()
-            if (response.code == 403 && downloadUrl.contains("googlevideo.com", ignoreCase = true)) {
+            val isGoogleVideoDirect = downloadUrl.contains("googlevideo.com", ignoreCase = true) &&
+                !downloadUrl.contains(".m3u8", ignoreCase = true)
+            val initialChunkSize = 1_572_864L // 1.5 MB chunks bypass googlevideo single-GET ~30 KB/s throttling
+
+            val initialRequest = if (isGoogleVideoDirect) {
+                httpRequest.newBuilder().header("Range", "bytes=0-${initialChunkSize - 1}").build()
+            } else {
+                httpRequest
+            }
+
+            var response = okHttpClient.newCall(initialRequest).execute()
+            if (response.code == 403 && downloadUrl.contains("googlevideo.com", ignoreCase = true) && !isGoogleVideoDirect) {
                 response.close()
                 val rangeRetryReq = httpRequest.newBuilder()
                     .header("Range", "bytes=0-")
                     .build()
                 response = okHttpClient.newCall(rangeRetryReq).execute()
+            } else if (response.code == 416 && isGoogleVideoDirect) {
+                response.close()
+                response = okHttpClient.newCall(httpRequest).execute()
             }
             if (!response.isSuccessful) {
                 val errorMsg = "HTTP download failed with code ${response.code}"
@@ -228,19 +243,44 @@ class DownloadIngestionManager(
                 return Result.failure(IllegalStateException(errorMsg))
             }
 
-            val contentLength = body.contentLength()
             val contentType = response.header("Content-Type")
+            val contentRangeHeader = response.header("Content-Range")
+            val parsedTotalFromRange = parseTotalSizeFromContentRange(contentRangeHeader)
 
-            // Read the first chunk to sniff magic bytes if necessary
-            val bufferedInput = body.byteStream().buffered()
-            bufferedInput.mark(64)
-            val headerBytes = ByteArray(32)
-            val bytesRead = bufferedInput.read(headerBytes, 0, 32).coerceAtLeast(0)
-            bufferedInput.reset()
+            // If googlevideo returned 206 Partial Content with a known total size > initial chunk,
+            // buffer chunk 0 and stream remaining chunks via parallel 1.5MB Range requests.
+            val useChunkedRangeDownload = isGoogleVideoDirect &&
+                response.code == 206 &&
+                parsedTotalFromRange != null &&
+                parsedTotalFromRange > 0L
 
-            val headerSample = headerBytes.copyOf(bytesRead)
+            val firstChunkBytes: ByteArray?
+            val bufferedInput: InputStream?
+            val contentLength: Long
+            val headerSample: ByteArray
+
+            if (useChunkedRangeDownload) {
+                firstChunkBytes = response.use { body.bytes() }
+                bufferedInput = null
+                contentLength = parsedTotalFromRange!!
+                headerSample = firstChunkBytes.copyOf(minOf(32, firstChunkBytes.size))
+            } else {
+                firstChunkBytes = null
+                contentLength = body.contentLength()
+                val bis = body.byteStream().buffered()
+                bis.mark(64)
+                val headerBytes = ByteArray(32)
+                val bytesRead = bis.read(headerBytes, 0, 32).coerceAtLeast(0)
+                bis.reset()
+                bufferedInput = bis
+                headerSample = headerBytes.copyOf(bytesRead)
+            }
+
             val isHls = isHlsPlaylist(contentType, downloadUrl, headerSample)
-            val hlsPlaylistText = if (isHls) bufferedInput.bufferedReader(Charsets.UTF_8).readText() else null
+            val hlsPlaylistText = if (isHls) {
+                if (firstChunkBytes != null) String(firstChunkBytes, Charsets.UTF_8)
+                else bufferedInput?.bufferedReader(Charsets.UTF_8)?.readText()
+            } else null
 
             val formatInfo = if (isHls) {
                 if (hlsPlaylistText?.contains(".m4s", ignoreCase = true) == true ||
@@ -274,9 +314,21 @@ class DownloadIngestionManager(
                             downloadsDao.updateProgress(rowId, DownloadStatus.DOWNLOADING.name, downloaded, total)
                         },
                     )
+                } else if (useChunkedRangeDownload && firstChunkBytes != null) {
+                    downloadRemainingRangeChunksToStream(
+                        baseRequest = httpRequest,
+                        firstChunk = firstChunkBytes,
+                        totalBytes = contentLength,
+                        chunkSize = initialChunkSize,
+                        output = out,
+                        onProgress = { downloaded -> onProgress(downloaded, contentLength) },
+                        onDbProgress = { downloaded ->
+                            downloadsDao.updateProgress(rowId, DownloadStatus.DOWNLOADING.name, downloaded, contentLength)
+                        },
+                    )
                 } else {
                     copyStreamWithProgress(
-                        bufferedInput,
+                        bufferedInput!!,
                         out,
                         contentLength,
                         onProgress = { downloaded -> onProgress(downloaded, contentLength) },
@@ -643,6 +695,73 @@ class DownloadIngestionManager(
                 continuation.resume(uri)
             }
         }
+
+    private fun parseTotalSizeFromContentRange(header: String?): Long? {
+        if (header.isNullOrBlank()) return null
+        val slash = header.lastIndexOf('/')
+        if (slash < 0 || slash >= header.lastIndex) return null
+        return header.substring(slash + 1).trim().toLongOrNull()
+    }
+
+    private suspend fun downloadRemainingRangeChunksToStream(
+        baseRequest: Request,
+        firstChunk: ByteArray,
+        totalBytes: Long,
+        chunkSize: Long,
+        output: OutputStream,
+        onProgress: (downloaded: Long) -> Unit,
+        onDbProgress: suspend (downloaded: Long) -> Unit,
+    ) = coroutineScope {
+        val bufferedOut = if (output is java.io.BufferedOutputStream) output else java.io.BufferedOutputStream(output, 131072)
+        bufferedOut.write(firstChunk)
+        var written = firstChunk.size.toLong()
+        onProgress(written)
+        onDbProgress(written)
+
+        val ranges = mutableListOf<Pair<Long, Long>>()
+        var cursor = written
+        while (cursor < totalBytes) {
+            val end = minOf(cursor + chunkSize - 1L, totalBytes - 1L)
+            ranges.add(cursor to end)
+            cursor = end + 1L
+        }
+
+        // Sliding window of 3 parallel Range fetches written sequentially in exact byte order
+        var lastDbUpdate = System.currentTimeMillis()
+        val windowSize = 3
+        var idx = 0
+        while (idx < ranges.size) {
+            val batch = ranges.subList(idx, minOf(idx + windowSize, ranges.size))
+            val deferreds = batch.map { (start, end) ->
+                async(Dispatchers.IO) {
+                    val req = baseRequest.newBuilder()
+                        .header("Range", "bytes=$start-$end")
+                        .build()
+                    okHttpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            throw IllegalStateException("HTTP chunk $start-$end failed with code ${resp.code}")
+                        }
+                        resp.body?.bytes() ?: ByteArray(0)
+                    }
+                }
+            }
+            for (d in deferreds) {
+                val bytes = d.await()
+                if (bytes.isNotEmpty()) {
+                    bufferedOut.write(bytes)
+                    written += bytes.size
+                    onProgress(written)
+                    val now = System.currentTimeMillis()
+                    if (now - lastDbUpdate >= 600L || written >= totalBytes) {
+                        lastDbUpdate = now
+                        onDbProgress(written)
+                    }
+                }
+            }
+            idx += batch.size
+        }
+        bufferedOut.flush()
+    }
 
     private fun isHlsPlaylist(contentType: String?, url: String, headerBytes: ByteArray): Boolean {
         val ct = contentType?.lowercase().orEmpty()

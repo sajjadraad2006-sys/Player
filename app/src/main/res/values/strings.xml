@@ -610,6 +610,8 @@
     <string name="discovery_smart_radio">Smart Radio</string>
     <string name="discovery_save_mix">Save Mix</string>
     <string name="discovery_play_mix">Play Mix</string>
+    <string name="discovery_online_badge">Online</string>
+    <string name="discovery_offline_badge">Offline</string>
     <string name="discovery_tracks_count">%1$d tracks</string>
     <string name="discovery_loading">Curating your mixes…</string>
     <string name="discovery_empty">Play a few songs to unlock personalized Daily Mixes and Discovery shelves.</string>

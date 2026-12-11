@@ -257,7 +257,7 @@ class SpotifyStyleDiscoveryEngine(
             val items = mutableListOf<DiscoveryMixItem>()
             val seen = mutableSetOf<String>()
 
-            // Prioritize live online music songs first when online is enabled
+            // Blend online music tracks + local library tracks (preserving both online & offline!)
             if (includeOnline && youtubeCatalog != null) {
                 for (artist in artists.take(2)) {
                     val query = if (artist.contains("music", true) || artist.contains("hits", true)) artist else "$artist official audio song"
@@ -274,15 +274,14 @@ class SpotifyStyleDiscoveryEngine(
                 }
             }
 
-            // Fill with local tracks only when offline or when online returned fewer than 6 items
-            if (!includeOnline || items.size < 6) {
-                allTracks.filter { trk ->
-                    artists.any { a -> trk.artist.contains(a, ignoreCase = true) } &&
-                        isMusicSongCandidate(trk.title, trk.durationMs)
-                }.take(10).forEach { trk ->
-                    val item = trk.toMixItem()
-                    if (seen.add(item.id)) items.add(item)
-                }
+            // Always blend matching local offline tracks so Daily Mixes preserve both online & offline
+            val localCandidates = allTracks.filter { trk ->
+                artists.any { a -> trk.artist.contains(a, ignoreCase = true) } &&
+                    isMusicSongCandidate(trk.title, trk.durationMs)
+            }.take(6)
+            localCandidates.forEach { trk ->
+                val item = trk.toMixItem()
+                if (seen.add(item.id)) items.add(item)
             }
 
             val (accent, secondary) = dailyPalettes[index % dailyPalettes.size]
@@ -453,15 +452,22 @@ class SpotifyStyleDiscoveryEngine(
         localTrack = this,
     )
 
-    private fun CanonicalRecording.toMixItem(): DiscoveryMixItem = DiscoveryMixItem(
-        id = "online:$recordingIdentity",
-        title = title,
-        artist = artist,
-        album = album,
-        durationMs = durationMs,
-        artworkUrl = artworkUrl,
-        onlineRecording = this,
-    )
+    private fun CanonicalRecording.toMixItem(): DiscoveryMixItem {
+        val fallbackArt = artworkUrl.takeIf { it.isNotBlank() }
+            ?: onlineSources.firstOrNull { it.provider.equals("youtube", true) }?.id
+                ?.takeIf { it.isNotBlank() }
+                ?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+            ?: ""
+        return DiscoveryMixItem(
+            id = "online:$recordingIdentity",
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationMs,
+            artworkUrl = fallbackArt,
+            onlineRecording = this,
+        )
+    }
 
     private fun isArabicText(text: String): Boolean = text.any { it in '\u0600'..'\u06FF' }
 

@@ -1143,6 +1143,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     val streamHeaders = matchedRaw?.httpHeaders?.takeIf { it.isNotEmpty() }
                                         ?: resolvedMedia.lease?.headers.orEmpty()
                                     dev.auralis.studio.playback.LyruneDataSourceFactory.registerHeaders(streamUrl, streamHeaders)
+                                    container.lyrics.registerYouTubeVideoId(
+                                        trackUri = streamUrl,
+                                        videoId = onlineTrack.id,
+                                        isLongFormOrPodcast = (resolvedMedia.media.durationMs ?: unifiedTrack.durationMs) > 12 * 60_000L,
+                                    )
                                     return Track(
                                         id = -1L,
                                         uri = streamUrl,
@@ -2723,7 +2728,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isLoadingPodcasts.value = true
             try {
-                _podcastEpisodes.value = podcastRepository.fetchCategoryEpisodes(category)
+                _podcastEpisodes.value = podcastRepository.fetchCategoryEpisodes(category, forceRefresh = true)
             } finally {
                 _isLoadingPodcasts.value = false
             }
@@ -2799,7 +2804,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             if (resolved is dev.auralis.studio.resolver.api.ResolverResult.Success) {
-                val audioUrl = resolved.lease?.url
+                val preferredDescriptor = dev.auralis.studio.resolver.api.ResolverFormatSelector.selectBestDescriptor(
+                    formats = resolved.media.formats,
+                    preference = dev.auralis.studio.resolver.api.AudioQualityPreference.BEST,
+                    requirePermittedDownload = false,
+                    allowSegmentedFallback = true,
+                )
+                val matchedRaw = preferredDescriptor?.let { desc ->
+                    resolved.media.rawFormats.firstOrNull { it.formatId == desc.formatId && it.url.isNotBlank() }
+                }
+                val audioUrl = matchedRaw?.url
+                    ?: resolved.lease?.url?.takeIf { it.isNotBlank() }
                     ?: resolved.media.rawFormats.firstOrNull { it.isAudioOnly && it.url.isNotBlank() }?.url
                     ?: resolved.media.rawFormats.firstOrNull { it.url.isNotBlank() }?.url
                 val videoUrl = resolved.media.rawFormats.firstOrNull {
@@ -2811,6 +2826,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val streamUri = audioUrl ?: videoUrl
                 if (!streamUri.isNullOrBlank()) {
+                    val streamHeaders = matchedRaw?.httpHeaders?.takeIf { it.isNotEmpty() }
+                        ?: resolved.lease?.headers.orEmpty()
+                    dev.auralis.studio.playback.LyruneDataSourceFactory.registerHeaders(streamUri, streamHeaders)
+                    container.lyrics.registerYouTubeVideoId(
+                        trackUri = streamUri,
+                        videoId = episode.videoId,
+                        isLongFormOrPodcast = true,
+                    )
                     val epTrack = Track(
                         id = -1L,
                         uri = streamUri,

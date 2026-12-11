@@ -37,7 +37,34 @@ class LyricsRepository(
     private val lrclib: LrclibClient,
     private val networkMonitor: dev.auralis.studio.core.NetworkMonitor? = null,
     private val youtubeCaptions: YouTubeCaptionsClient = YouTubeCaptionsClient(),
+    private val ytDlpCaptionFallback: (suspend (String) -> List<YouTubeCaptionsClient.CaptionTrackInfo>)? = null,
+    private val offlineTranscriptLoader: (suspend (String) -> SyncedLyrics?)? = null,
 ) {
+    private data class RegisteredYouTubeMedia(
+        val videoId: String,
+        val isLongFormOrPodcast: Boolean,
+    )
+
+    private val registeredVideoIds = java.util.concurrent.ConcurrentHashMap<String, RegisteredYouTubeMedia>()
+
+    fun registerYouTubeVideoId(
+        trackUri: String,
+        videoId: String,
+        isLongFormOrPodcast: Boolean = false,
+    ) {
+        if (trackUri.isBlank() || videoId.isBlank()) return
+        if (registeredVideoIds.size > 128) registeredVideoIds.clear()
+        registeredVideoIds[trackUri] = RegisteredYouTubeMedia(videoId.trim(), isLongFormOrPodcast)
+    }
+
+    private fun resolveVideoMeta(track: Track): RegisteredYouTubeMedia? {
+        registeredVideoIds[track.uri]?.let { return it }
+        val uri = track.uri
+        val id = Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(uri)?.groupValues?.getOrNull(1)
+            ?: Regex("youtu\\.be/([A-Za-z0-9_-]{6,})").find(uri)?.groupValues?.getOrNull(1)
+            ?: return null
+        return RegisteredYouTubeMedia(id, isLongFormOrPodcast = track.durationMs > 12 * 60_000L)
+    }
     private val negativeCache = context.getSharedPreferences("lyrics_negative_cache", Context.MODE_PRIVATE)
     private val offsetStore = context.getSharedPreferences("lyrics_timing_offsets", Context.MODE_PRIVATE)
     private val translationCache = LyricsTranslationCache(File(context.filesDir, "lyrics_translations"))
@@ -132,64 +159,79 @@ class LyricsRepository(
             }
         }
 
+        val videoMeta = resolveVideoMeta(track)
+        if (videoMeta != null && offlineTranscriptLoader != null) {
+            val offlineTranscript = runCatching { offlineTranscriptLoader.invoke("yt:${videoMeta.videoId}") }.getOrNull()
+            if (offlineTranscript != null && offlineTranscript.lines.isNotEmpty()) {
+                Log.d(TAG, "Using saved offline transcript for ${track.title} (${videoMeta.videoId})")
+                return@withContext postProcess(offlineTranscript)
+            }
+        }
+
         // Local/cache resolution is complete. Do not touch the network while offline.
         if (!isNetworkAvailable()) return@withContext SyncedLyrics.EMPTY
 
-        // ── Step 5: Network lookup via LRCLIB ─────────────────────────────
-        // Metadata confidence hierarchy: a preview-length duration (<45 s) or
-        // placeholder artist/album ("Music", "Lyrune", "YouTube", "Unknown") must never reach
-        // LRCLIB as high-confidence metadata — it poisons exact lookups.
-        val lookupDurationMs = if (track.durationMs in 1 until MIN_FULL_TRACK_MS_FOR_MATCHING) 0L else track.durationMs
-        val lookupArtist = LyricsMetadataNormalizer.artist(track.artist)
-            .takeUnless { it.isBlank() || it.equals("Music", true) || it.equals("Lyrune", true) }
-            .orEmpty()
-        val lookupAlbum = sanitizeAlbum(track.album)
-        try {
-            var result = lrclib.resolve(
-                title      = track.title,
-                artist     = lookupArtist,
-                album      = lookupAlbum,
-                durationMs = lookupDurationMs,
-            )
-            // Relaxed fallback: YouTube uploaders/channels often don't match the singer name;
-            // when duration is known, allow title + duration matching without the uploader name.
-            if (result == null && lookupArtist.isNotBlank() && lookupDurationMs > 0 && !lrclib.lastLookupWasRateLimited) {
-                val cleanTitle = LyricsMetadataNormalizer.normalize(track.title, lookupArtist).title
-                if (cleanTitle.length >= 3) {
-                    result = lrclib.search(
-                        title = cleanTitle,
-                        artist = "",
-                        album = "",
-                        durationMs = lookupDurationMs,
-                    )
-                }
-            }
-            if (result != null) {
-                val entity = LyricsCacheEntity(
-                    trackUri       = track.uri,
-                    source         = LyricsSource.LRCLIB.name,
-                    providerItemId = result.id.toString(),
-                    plainLyrics    = result.plainLyrics.orEmpty(),
-                    syncedLyrics   = result.syncedLyrics.orEmpty(),
-                    lyricsfile     = result.lyricsfile.orEmpty(),
-                    trackDurationMs = track.durationMs,
-                    fetchedAt      = System.currentTimeMillis(),
-                    lastValidatedAt = System.currentTimeMillis(),
+        // ── Step 5: Network lookup via LRCLIB (skip for Podcasts/Audiobooks/Long-form) ──
+        if (videoMeta?.isLongFormOrPodcast != true) {
+            val lookupDurationMs = if (track.durationMs in 1 until MIN_FULL_TRACK_MS_FOR_MATCHING) 0L else track.durationMs
+            val lookupArtist = LyricsMetadataNormalizer.artist(track.artist)
+                .takeUnless { it.isBlank() || it.equals("Music", true) || it.equals("Lyrune", true) }
+                .orEmpty()
+            val lookupAlbum = sanitizeAlbum(track.album)
+            try {
+                var result = lrclib.resolve(
+                    title      = track.title,
+                    artist     = lookupArtist,
+                    album      = lookupAlbum,
+                    durationMs = lookupDurationMs,
                 )
-                dao.clearAutoCache(track.uri)
-                dao.upsertLyrics(entity)
-                negativeCache.edit().remove(missKey).remove(identityKey).apply()
-                return@withContext postProcess(parseCachedEntity(entity))
+                if (result == null && lookupArtist.isNotBlank() && lookupDurationMs > 0 && !lrclib.lastLookupWasRateLimited) {
+                    val cleanTitle = LyricsMetadataNormalizer.normalize(track.title, lookupArtist).title
+                    if (cleanTitle.length >= 3) {
+                        result = lrclib.search(
+                            title = cleanTitle,
+                            artist = "",
+                            album = "",
+                            durationMs = lookupDurationMs,
+                        )
+                    }
+                }
+                if (result != null) {
+                    val entity = LyricsCacheEntity(
+                        trackUri       = track.uri,
+                        source         = LyricsSource.LRCLIB.name,
+                        providerItemId = result.id.toString(),
+                        plainLyrics    = result.plainLyrics.orEmpty(),
+                        syncedLyrics   = result.syncedLyrics.orEmpty(),
+                        lyricsfile     = result.lyricsfile.orEmpty(),
+                        trackDurationMs = track.durationMs,
+                        fetchedAt      = System.currentTimeMillis(),
+                        lastValidatedAt = System.currentTimeMillis(),
+                    )
+                    dao.clearAutoCache(track.uri)
+                    dao.upsertLyrics(entity)
+                    negativeCache.edit().remove(missKey).remove(identityKey).apply()
+                    return@withContext postProcess(parseCachedEntity(entity))
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "LRCLIB lookup failed: ${e.message}")
             }
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "LRCLIB lookup failed: ${e.message}")
         }
 
-        // ── Step 6: Synced Captions fallback (YouTube timed text) ─────────
+        // ── Step 6: Synced Captions / Transcript extraction (direct videoId first, then title search) ──
         try {
-            val ytCaptions = youtubeCaptions.resolve(track, translateToArabic = translateToArabic)
+            val ytCaptions = if (videoMeta != null) {
+                youtubeCaptions.fetchTranscript(
+                    videoId = videoMeta.videoId,
+                    preferArabic = translateToArabic,
+                    targetLang = if (translateToArabic) "ar" else null,
+                    ytDlpCaptionFallback = ytDlpCaptionFallback,
+                )
+            } else {
+                youtubeCaptions.resolve(track, translateToArabic = translateToArabic)
+            }
             if (ytCaptions != null) {
                 val entity = LyricsCacheEntity(
                     trackUri       = track.uri,
