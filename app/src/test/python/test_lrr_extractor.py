@@ -64,7 +64,7 @@ class TestLrrExtractorFormatFallback(unittest.TestCase):
                     .get("youtube", {})
                     .get("player_client", ["default"])
                 )
-                if client == ["android_vr"]:
+                if client == ["visionos"]:
                     raise FakeDownloadError("ERROR: [youtube] test123: Requested format is not available.")
                 return {
                     "id": "test123",
@@ -76,7 +76,7 @@ class TestLrrExtractorFormatFallback(unittest.TestCase):
                     "formats": [
                         {
                             "format_id": "18",
-                            "url": "https://rr1---sn.googlevideo.com/videoplayback?itag=18&expire=1890000000",
+                            "url": "https://rr1---sn.example.invalid/videoplayback?itag=18&expire=1890000000",
                             "ext": "mp4",
                             "acodec": "mp4a.40.2",
                             "vcodec": "avc1.42001E",
@@ -95,7 +95,8 @@ class TestLrrExtractorFormatFallback(unittest.TestCase):
         lrr_extractor.yt_dlp = mock_yt_dlp
         lrr_extractor.YT_DLP_AVAILABLE = True
 
-        with patch.object(lrr_extractor, "_is_safe_url_for_extraction", return_value=(True, None)):
+        with patch.object(lrr_extractor, "_is_safe_url_for_extraction", return_value=(True, None)), \
+             patch.object(lrr_extractor, "_probe_candidate_playable", return_value=True):
             raw = lrr_extractor.resolve_source(self._make_request())
 
         resp = json.loads(raw)
@@ -103,7 +104,7 @@ class TestLrrExtractorFormatFallback(unittest.TestCase):
         self.assertEqual(resp["lease"]["formatId"], "18")
         self.assertEqual(resp["lease"]["mediaKind"], "MUXED_AUDIO_VIDEO")
         self.assertGreaterEqual(len(seen_clients), 2)
-        self.assertEqual(seen_clients[0], ("android_vr",))
+        self.assertEqual(seen_clients[0], ("visionos",))
         self.assertIn("bestaudio[ext=m4a]", seen_formats[0])
         self.assertTrue(seen_ignore_no_formats[0])
 
@@ -145,7 +146,8 @@ class TestLrrExtractorFormatFallback(unittest.TestCase):
         self.assertFalse(resp["success"])
         self.assertEqual(resp["error"]["technicalCode"], "FormatUnavailable")
         # Must have tried multiple clients before giving up
-        self.assertGreaterEqual(len(seen_clients), 4)
+        self.assertGreaterEqual(len(seen_clients), 5)
+        self.assertIn(("visionos",), seen_clients)
         self.assertIn(("android_vr",), seen_clients)
         self.assertIn(("ios",), seen_clients)
         self.assertIn(("tv",), seen_clients)

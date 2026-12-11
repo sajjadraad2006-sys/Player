@@ -321,7 +321,7 @@ object LrrIpcParser {
  */
 class AndroidProcessMediaResolver(
     private val context: Context,
-    private val defaultTimeoutMs: Long = 25_000L,
+    private val defaultTimeoutMs: Long = 45_000L,
     private val idleTimeoutMs: Long = 60_000L,
 ) : MediaResolver {
 

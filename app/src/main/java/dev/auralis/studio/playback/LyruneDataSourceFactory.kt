@@ -1,67 +1,67 @@
 package dev.auralis.studio.playback
 
 import android.content.Context
+import android.net.Uri
 import androidx.annotation.OptIn
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import dev.auralis.studio.audio.stems.StemMixingDataSource
+import okhttp3.ConnectionPool
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.Response
+import java.io.IOException
+import java.io.InputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
  * Universal DataSource.Factory that intercepts `lyrune-stem://` URIs to route through
- * the synchronized [StemMixingDataSource], and configures per-URI HTTP headers (such as
- * `android_vr` / `ios` User-Agents from yt-dlp) so `googlevideo.com` never rejects requests
- * with HTTP 400/403 due to mismatched client User-Agent or forced `Origin` headers.
+ * [StemMixingDataSource], routes `http`/`https` streams through [OkHttpStreamDataSource] with
+ * clean per-URI client headers from yt-dlp (matching `OkHttp` HTTP/2 + TLS + Range handling),
+ * and delegates `content://` / `file://` to [DefaultDataSource].
  */
 @OptIn(UnstableApi::class)
 class LyruneDataSourceFactory(
     private val context: Context,
 ) : DataSource.Factory {
 
-    private val defaultFactory = DefaultDataSource.Factory(
-        context,
-        DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(25_000),
-    )
+    private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
+        .retryOnConnectionFailure(true)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val defaultFactory = DefaultDataSource.Factory(context)
 
     override fun createDataSource(): DataSource = object : DataSource {
         private var activeSource: DataSource? = null
         private val stemSource = StemMixingDataSource()
         private val defaultSource = defaultFactory.createDataSource()
+        private val httpSource = OkHttpStreamDataSource(okHttpClient)
         private val transferListeners = mutableListOf<TransferListener>()
 
         override fun addTransferListener(transferListener: TransferListener) {
             transferListeners.add(transferListener)
             defaultSource.addTransferListener(transferListener)
             stemSource.addTransferListener(transferListener)
+            httpSource.addTransferListener(transferListener)
         }
 
         override fun open(dataSpec: DataSpec): Long {
             val scheme = dataSpec.uri.scheme?.lowercase()
             val source: DataSource = when {
                 scheme == "lyrune-stem" || scheme == "stem" -> stemSource
-                scheme == "http" || scheme == "https" -> {
-                    val uriStr = dataSpec.uri.toString()
-                    val headers = resolveEffectiveHeaders(uriStr)
-                    val userAgent = headers.entries.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
-                        ?: DEFAULT_WEB_UA
-                    val extraProps = headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
-                    val httpSource = DefaultHttpDataSource.Factory()
-                        .setUserAgent(userAgent)
-                        .setDefaultRequestProperties(extraProps)
-                        .setAllowCrossProtocolRedirects(true)
-                        .setConnectTimeoutMs(15_000)
-                        .setReadTimeoutMs(25_000)
-                        .createDataSource()
-                    transferListeners.forEach { httpSource.addTransferListener(it) }
-                    httpSource
-                }
+                scheme == "http" || scheme == "https" -> httpSource
                 else -> defaultSource
             }
             activeSource = source
@@ -72,11 +72,163 @@ class LyruneDataSourceFactory(
             return activeSource?.read(buffer, offset, length) ?: -1
         }
 
-        override fun getUri() = activeSource?.uri
+        override fun getUri(): Uri? = activeSource?.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> =
+            activeSource?.responseHeaders ?: emptyMap()
 
         override fun close() {
             activeSource?.close()
             activeSource = null
+        }
+    }
+
+    private class OkHttpStreamDataSource(
+        private val client: OkHttpClient,
+    ) : BaseDataSource(/* isNetwork = */ true) {
+
+        private var dataSpec: DataSpec? = null
+        private var response: Response? = null
+        private var responseByteStream: InputStream? = null
+        private var opened = false
+        private var bytesToRead = C.LENGTH_UNSET.toLong()
+        private var bytesRead = 0L
+
+        override fun open(dataSpec: DataSpec): Long {
+            this.dataSpec = dataSpec
+            bytesRead = 0L
+            bytesToRead = C.LENGTH_UNSET.toLong()
+            transferInitializing(dataSpec)
+
+            val url = dataSpec.uri.toString()
+            val headers = resolveEffectiveHeaders(url)
+            val userAgent = headers.entries
+                .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+                ?: DEFAULT_WEB_UA
+
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .header("Accept", "*/*")
+
+            headers.forEach { (k, v) ->
+                if (!k.equals("User-Agent", ignoreCase = true) &&
+                    !k.equals("Accept", ignoreCase = true) &&
+                    !k.equals("Sec-Fetch-Mode", ignoreCase = true) &&
+                    !k.equals("Range", ignoreCase = true) &&
+                    !k.equals("Cookie", ignoreCase = true) &&
+                    !k.equals("Authorization", ignoreCase = true)
+                ) {
+                    reqBuilder.header(k, v)
+                }
+            }
+
+            if (dataSpec.position != 0L || dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                val rangeHeader = buildString {
+                    append("bytes=").append(dataSpec.position).append("-")
+                    if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                        append(dataSpec.position + dataSpec.length - 1L)
+                    }
+                }
+                reqBuilder.header("Range", rangeHeader)
+            }
+
+            val resp = try {
+                client.newCall(reqBuilder.build()).execute()
+            } catch (e: IOException) {
+                throw HttpDataSource.HttpDataSourceException.createForIOException(
+                    e,
+                    dataSpec,
+                    HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+                )
+            }
+            response = resp
+
+            if (!resp.isSuccessful) {
+                val responseHeaders = resp.headers.toMultimap()
+                val errBody = runCatching { resp.body?.bytes() ?: ByteArray(0) }.getOrDefault(ByteArray(0))
+                val code = resp.code
+                val msg = resp.message
+                closeQuietly()
+                throw HttpDataSource.InvalidResponseCodeException(
+                    code,
+                    msg,
+                    null,
+                    responseHeaders,
+                    dataSpec,
+                    errBody,
+                )
+            }
+
+            val body = resp.body ?: run {
+                closeQuietly()
+                throw HttpDataSource.HttpDataSourceException(
+                    "Empty HTTP response body",
+                    dataSpec,
+                    androidx.media3.common.PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                    HttpDataSource.HttpDataSourceException.TYPE_OPEN,
+                )
+            }
+
+            responseByteStream = body.byteStream()
+            val contentLength = body.contentLength()
+            bytesToRead = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                dataSpec.length
+            } else if (contentLength >= 0L) {
+                contentLength
+            } else {
+                C.LENGTH_UNSET.toLong()
+            }
+
+            opened = true
+            transferStarted(dataSpec)
+            return bytesToRead
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (length == 0) return 0
+            val stream = responseByteStream ?: return C.RESULT_END_OF_INPUT
+            val readLimit = if (bytesToRead != C.LENGTH_UNSET.toLong()) {
+                val remaining = bytesToRead - bytesRead
+                if (remaining <= 0L) return C.RESULT_END_OF_INPUT
+                minOf(length.toLong(), remaining).toInt()
+            } else {
+                length
+            }
+            val read = try {
+                stream.read(buffer, offset, readLimit)
+            } catch (e: IOException) {
+                throw HttpDataSource.HttpDataSourceException.createForIOException(
+                    e,
+                    dataSpec!!,
+                    HttpDataSource.HttpDataSourceException.TYPE_READ,
+                )
+            }
+            if (read == -1) return C.RESULT_END_OF_INPUT
+            bytesRead += read
+            bytesTransferred(read)
+            return read
+        }
+
+        override fun getUri(): Uri? = response?.request?.url?.toString()?.let(Uri::parse) ?: dataSpec?.uri
+
+        override fun getResponseHeaders(): Map<String, List<String>> =
+            response?.headers?.toMultimap() ?: emptyMap()
+
+        override fun close() {
+            closeQuietly()
+            if (opened) {
+                opened = false
+                transferEnded()
+            }
+            dataSpec = null
+        }
+
+        private fun closeQuietly() {
+            runCatching { responseByteStream?.close() }
+            runCatching { response?.close() }
+            responseByteStream = null
+            response = null
         }
     }
 

@@ -95,12 +95,21 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
         try {
             // 1. Try timed caption tracks (VISIONOS, IOS, ANDROID_VR, TVHTML5, WEB, watch HTML)
             //    and fall back to yt-dlp subtitle extraction when Innertube/HTML yields nothing.
-            val trackInfo = fetchCaptionTrackInfo(cleanId, preferArabic = preferArabic)
-                ?: ytDlpCaptionFallback?.invoke(cleanId)?.let { tracks ->
-                    tracks.firstOrNull { if (preferArabic) it.isArabic else !it.isArabic }
-                        ?: tracks.firstOrNull()
-                }
-            if (trackInfo != null && trackInfo.baseUrl.isNotBlank()) {
+            val candidateTracks = mutableListOf<CaptionTrackInfo>()
+            fetchCaptionTrackInfo(cleanId, preferArabic = preferArabic)?.let { candidateTracks.add(it) }
+            if (candidateTracks.isEmpty() && ytDlpCaptionFallback != null) {
+                val ytTracks = ytDlpCaptionFallback.invoke(cleanId)
+                    .filter { it.baseUrl.isNotBlank() }
+                    .sortedWith(
+                        compareByDescending<CaptionTrackInfo> { !it.baseUrl.contains("tlang=") }
+                            .thenByDescending { if (preferArabic) it.isArabic else it.lang.startsWith("en", true) }
+                            .thenByDescending { it.isArabic || it.lang.startsWith("en", true) }
+                            .thenByDescending { it.baseUrl.contains("fmt=json3") || it.baseUrl.contains("fmt=srv3") }
+                    )
+                candidateTracks.addAll(ytTracks.take(4))
+            }
+
+            for (trackInfo in candidateTracks) {
                 val originalLines = fetchAndParseCaptions(trackInfo.baseUrl)
                 if (originalLines.isNotEmpty()) {
                     val shouldTranslate = !targetLang.isNullOrBlank() &&

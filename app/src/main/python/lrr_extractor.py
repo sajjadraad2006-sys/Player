@@ -47,7 +47,7 @@ _real_extraction_succeeded: bool = False
 logger = logging.getLogger("lrr_extractor")
 
 RESILIENT_AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best[acodec!=none]/best"
-YOUTUBE_PLAYER_CLIENTS = ["android_vr", "ios", "tv", "web_safari", "default"]
+YOUTUBE_PLAYER_CLIENTS = ["visionos", "default", "android", "web_safari", "tv", "ios", "android_vr"]
 
 # Maximum allowed serialized IPC payload size (512 KB)
 MAX_BINDER_PAYLOAD_BYTES = 512 * 1024
@@ -611,9 +611,19 @@ def _normalize_media(
 
     formats = _normalize_format_descriptors(raw_formats, info)
 
-    # Legacy raw format list for backward compatibility
+    # Legacy raw format list sorted audio-first so top audio formats are never truncated by [:20]
+    sorted_raw = sorted(
+        raw_formats,
+        key=lambda f: (
+            1 if _classify_media_kind(f) == "AUDIO_ONLY" else (0 if _classify_media_kind(f) == "MUXED_AUDIO_VIDEO" else -1),
+            1 if _classify_format_delivery(f, info)[0] == "DIRECT_RESOURCE" else 0,
+            1 if str(f.get("ext") or "").lower() in ("m4a", "mp4") else 0,
+            float(f.get("abr") or f.get("tbr") or 0),
+        ),
+        reverse=True,
+    )
     raw_formats_dto = []
-    for f in raw_formats[:20]:
+    for f in sorted_raw[:20]:
         u = _format_url(f)
         if u:
             raw_formats_dto.append({
@@ -744,17 +754,62 @@ def _has_usable_formats(info: Optional[Dict[str, Any]]) -> bool:
     return bool(info.get("url"))
 
 
+def _has_audio_only_formats(info: Optional[Dict[str, Any]]) -> bool:
+    if not info or not isinstance(info, dict):
+        return False
+    for f in (info.get("formats") or []):
+        if _format_url(f) and _classify_media_kind(f) == "AUDIO_ONLY":
+            return True
+    return False
+
+
+def _probe_candidate_playable(info: Dict[str, Any]) -> bool:
+    """
+    Lightweight live HTTP check for googlevideo.com URLs so PO-token-gated 403/400 clients
+    (such as android_vr without po_token) are skipped in favor of working clients like visionos.
+    """
+    try:
+        import urllib.request
+        import urllib.error
+        raw_formats = info.get("formats") or ([info] if info.get("url") else [])
+        lease = _extract_best_lease(raw_formats, "probe", info, None)
+        if not lease:
+            return False
+        url = lease.get("url") or ""
+        if "googlevideo.com" not in url:
+            return True
+        headers = {
+            k: v for k, v in (lease.get("headers") or {}).items()
+            if k.lower() in ("user-agent", "accept-language")
+        }
+        headers.setdefault("Accept", "*/*")
+        if ".m3u8" not in url:
+            headers["Range"] = "bytes=0-511"
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=4) as resp:
+            return 200 <= getattr(resp, "status", 200) < 400
+    except urllib.error.HTTPError as he:
+        if he.code in (400, 403, 410):
+            logger.info("Probe rejected client stream with HTTP %s", he.code)
+            return False
+        return True
+    except Exception:
+        # Network timeout/mock environment: don't discard formats on transient probe error
+        return True
+
+
 def _extract_with_client_fallback(source_url: str, base_opts: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """
     Executes yt-dlp extract_info with resilient multi-client fallback for YouTube
-    (android_vr -> ios -> tv -> web_safari -> default) and returns the first
-    result containing usable audio/muxed formats.
+    (visionos -> default -> android -> web_safari -> tv -> ios -> android_vr) and returns
+    the first verified result containing usable audio/muxed formats.
     """
     if not _is_youtube_url(source_url):
         with yt_dlp.YoutubeDL(base_opts) as ydl:
             return ydl.extract_info(source_url, download=False)
 
     last_err: Optional[Exception] = None
+    muxed_fallback: Optional[Dict[str, Any]] = None
     for client in YOUTUBE_PLAYER_CLIENTS:
         attempt_opts = dict(base_opts)
         if client != "default":
@@ -770,7 +825,14 @@ def _extract_with_client_fallback(source_url: str, base_opts: Dict[str, Any]) ->
             with yt_dlp.YoutubeDL(attempt_opts) as ydl:
                 candidate = ydl.extract_info(source_url, download=False)
             if _has_usable_formats(candidate):
-                return candidate
+                if _probe_candidate_playable(candidate):
+                    if _has_audio_only_formats(candidate) or candidate.get("_type") == "playlist":
+                        return candidate
+                    if muxed_fallback is None:
+                        muxed_fallback = candidate
+                    continue
+                last_err = RuntimeError(f"Client '{client}' returned blocked stream URL (HTTP 400/403)")
+                continue
             last_err = RuntimeError(f"Requested format is not available (client '{client}' returned no usable formats)")
             logger.info("Client %s returned no usable formats for %s; trying next client", client, _sanitize_url(source_url))
         except Exception as err:
@@ -780,6 +842,8 @@ def _extract_with_client_fallback(source_url: str, base_opts: Dict[str, Any]) ->
             last_err = err
             logger.info("Client %s failed for %s: %s; trying next client", client, _sanitize_url(source_url), err)
 
+    if muxed_fallback is not None:
+        return muxed_fallback
     if last_err is not None:
         raise last_err
     return None
@@ -1025,7 +1089,19 @@ def extract_subtitles_json(video_url: str) -> str:
                                 "isAuto": is_auto,
                             })
             if candidate_tracks:
-                tracks = candidate_tracks
+                ext_rank = {"json3": 5, "srv3": 4, "vtt": 3, "srv2": 2, "srv1": 1, "ttml": 0}
+                def _sub_rank(t: Dict[str, Any]) -> Tuple[int, int, int, int]:
+                    lang_l = t["lang"].lower()
+                    is_tlang = 1 if "tlang=" in t["url"] else 0
+                    lang_score = 3 if lang_l.startswith("en") else (2 if lang_l.startswith("ar") else 0)
+                    return (
+                        0 if t["isAuto"] else 1,
+                        1 - is_tlang,
+                        lang_score,
+                        ext_rank.get(t["ext"], 0),
+                    )
+                candidate_tracks.sort(key=_sub_rank, reverse=True)
+                tracks = candidate_tracks[:40]
                 break
         except Exception as e:
             last_error = str(e)

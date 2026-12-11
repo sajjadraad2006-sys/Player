@@ -193,19 +193,29 @@ class DownloadIngestionManager(
             val requestBuilder = Request.Builder()
                 .url(downloadUrl)
                 .header("User-Agent", resolvedUa)
+                .header("Accept", "*/*")
             request.httpHeaders.forEach { (name, value) ->
-                // Guard: range, sensitive auth, and duplicate User-Agent headers must not conflict
+                // Guard: range, sensitive auth, navigation-only, and duplicate User-Agent headers must not conflict
                 if (!name.equals("Cookie", ignoreCase = true) &&
                     !name.equals("Authorization", ignoreCase = true) &&
                     !name.equals("Range", ignoreCase = true) &&
-                    !name.equals("User-Agent", ignoreCase = true)
+                    !name.equals("User-Agent", ignoreCase = true) &&
+                    !name.equals("Accept", ignoreCase = true) &&
+                    !name.equals("Sec-Fetch-Mode", ignoreCase = true)
                 ) {
                     requestBuilder.header(name, value)
                 }
             }
             val httpRequest = requestBuilder.build()
 
-            val response = okHttpClient.newCall(httpRequest).execute()
+            var response = okHttpClient.newCall(httpRequest).execute()
+            if (response.code == 403 && downloadUrl.contains("googlevideo.com", ignoreCase = true)) {
+                response.close()
+                val rangeRetryReq = httpRequest.newBuilder()
+                    .header("Range", "bytes=0-")
+                    .build()
+                response = okHttpClient.newCall(rangeRetryReq).execute()
+            }
             if (!response.isSuccessful) {
                 val errorMsg = "HTTP download failed with code ${response.code}"
                 downloadsDao.updateStatus(rowId, DownloadStatus.FAILED.name, errorMsg)
