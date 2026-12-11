@@ -1480,18 +1480,30 @@ private fun BitChordLyricsPanel(
             }
 
             is LyricsUiState.Found -> {
-                val lyrics = lyricsState.lyrics
+                val lyrics = remember(lyricsState.lyrics) {
+                    lyricsState.lyrics.withSynthesizedWordTimings()
+                }
                 val activeIndex = lyrics.activeIndex(positionMs)
                 val listState = rememberLazyListState()
+                var autoFollow by remember(lyrics.source, lyrics.lines.size) { mutableStateOf(true) }
 
-                LaunchedEffect(activeIndex) {
-                    if (activeIndex >= 0 && lyrics.synced) {
+                LaunchedEffect(listState) {
+                    listState.interactionSource.interactions.collect { interaction ->
+                        if (interaction is androidx.compose.foundation.interaction.DragInteraction.Start) {
+                            autoFollow = false
+                        }
+                    }
+                }
+
+                LaunchedEffect(activeIndex, autoFollow) {
+                    if (activeIndex >= 0 && autoFollow && lyrics.synced) {
                         listState.animateScrollToItem(
                             index = (activeIndex - 1).coerceAtLeast(0),
                         )
                     }
                 }
 
+                Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -1546,49 +1558,34 @@ private fun BitChordLyricsPanel(
                                 .padding(horizontal = 10.dp, vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            if (isActive && !line.words.isNullOrEmpty()) {
-                                val adjustedMs = positionMs - lyrics.offsetMs
-                                val wordAnnotated = buildAnnotatedString {
-                                    line.words.forEachIndexed { wIdx, w ->
-                                        val wordActive = adjustedMs >= w.startTimeMs &&
-                                            (w.endTimeMs < 0L || adjustedMs <= w.endTimeMs)
-                                        val wordPassed = adjustedMs > w.startTimeMs
-                                        val wordColor = if (lyricsStyle == LastWaveLyricsStyle.SWEPT) {
-                                            when {
-                                                wordActive -> accentColor
-                                                wordPassed -> Color.White
-                                                else -> Color.White.copy(alpha = 0.42f)
-                                            }
-                                        } else {
-                                            when {
-                                                wordActive -> Color.White
-                                                wordPassed -> Color.White.copy(alpha = 0.88f)
-                                                else -> Color.White.copy(alpha = 0.48f)
-                                            }
-                                        }
-                                        withStyle(
-                                            SpanStyle(
-                                                color = wordColor,
-                                                fontWeight = if (wordActive) FontWeight.ExtraBold else FontWeight.Bold,
-                                            ),
-                                        ) {
-                                            append(w.text)
-                                            if (wIdx < line.words.lastIndex) append(" ")
-                                        }
-                                    }
-                                }
+                            if (isActive && line.hasWordTiming) {
+                                val wordAnnotated = dev.auralis.studio.ui.experience.shared.buildKaraokeLineAnnotatedString(
+                                    line = line,
+                                    activeWordIdx = lyrics.activeWordIndex(idx, positionMs),
+                                    positionMs = positionMs,
+                                    offsetMs = lyrics.offsetMs,
+                                    activeColor = if (lyricsStyle == LastWaveLyricsStyle.SWEPT) accentColor else Color.White,
+                                    passedColor = Color.White.copy(alpha = 0.88f),
+                                    upcomingColor = Color.White.copy(alpha = 0.44f),
+                                )
                                 Text(
-                                    text = wordAnnotated,
-                                    fontSize = (24f * fontScale).sp,
-                                    lineHeight = (32f * fontScale).sp,
+                                    text = wordAnnotated ?: buildAnnotatedString { append(line.text.ifBlank { "..." }) },
+                                    style = androidx.compose.ui.text.TextStyle(
+                                        fontSize = (24f * fontScale).sp,
+                                        lineHeight = (32f * fontScale).sp,
+                                        textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                                    ),
                                     textAlign = TextAlign.Center,
                                 )
                             } else {
                                 Text(
                                     text = line.text.ifBlank { "..." },
-                                    fontSize = ((if (isActive) 24f else 20f) * fontScale).sp,
-                                    lineHeight = ((if (isActive) 32f else 27f) * fontScale).sp,
-                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+                                    style = androidx.compose.ui.text.TextStyle(
+                                        fontSize = ((if (isActive) 24f else 20f) * fontScale).sp,
+                                        lineHeight = ((if (isActive) 32f else 27f) * fontScale).sp,
+                                        fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
+                                        textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                                    ),
                                     color = Color.White.copy(alpha = lineAlpha),
                                     textAlign = TextAlign.Center,
                                     modifier = if (!isActive && lyrics.synced && distance >= 3) {
@@ -1601,13 +1598,25 @@ private fun BitChordLyricsPanel(
                                 Spacer(Modifier.height(4.dp))
                                 Text(
                                     text = line.translation,
-                                    fontSize = (15f * fontScale).sp,
+                                    style = androidx.compose.ui.text.TextStyle(
+                                        fontSize = (15f * fontScale).sp,
+                                        textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                                    ),
                                     color = Color.White.copy(alpha = if (isActive) 0.85f else 0.52f),
                                     textAlign = TextAlign.Center,
                                 )
                             }
                         }
                     }
+                }
+                if (lyrics.synced && !autoFollow && activeIndex >= 0) {
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = { autoFollow = true },
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp),
+                    ) {
+                        Text(androidx.compose.ui.res.stringResource(dev.auralis.studio.R.string.lyrics_resume_sync))
+                    }
+                }
                 }
             }
         }

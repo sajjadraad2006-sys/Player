@@ -143,6 +143,10 @@ fun HomeScreen(
     recommendations: List<Track> = emptyList(),
     onOpenRecommendationMix: ((seedTrack: Track, mix: List<Track>) -> Unit)? = null,
     appDisplayName: String = "",
+    isPodcastMode: Boolean = false,
+    onSelectPodcastMode: (Boolean) -> Unit = {},
+    podcastContent: (@Composable () -> Unit)? = null,
+    discoveryContent: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
     var selectedCategory by remember { mutableStateOf<HomeCategory?>(null) }
@@ -393,6 +397,23 @@ fun HomeScreen(
                     contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
+                    if (podcastContent != null) {
+                        item(key = "mode_switcher_bar") {
+                            dev.auralis.studio.ui.experience.shared.StudioModeSwitcherBar(
+                                isPodcastMode = isPodcastMode,
+                                onSelectPodcastMode = onSelectPodcastMode,
+                                accentColor = colors.primary,
+                                containerColor = colors.surfaceVariant.copy(alpha = 0.55f),
+                                contentColor = colors.onSurface,
+                            )
+                        }
+                    }
+
+                    if (isPodcastMode && podcastContent != null) {
+                        item(key = "podcasts_hub_content") {
+                            podcastContent()
+                        }
+                    } else {
                     // ── Dynamic Greeting Header Banner ──
                     if (layoutSettings.showGreetingHeader) {
                         item(key = "greeting_banner") {
@@ -760,9 +781,31 @@ fun HomeScreen(
                                             color = colors.onSurfaceVariant,
                                             fontSize = 10.sp,
                                         )
+                                        TextButton(
+                                            onClick = { onPlayNext(trk) },
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.QueueMusic,
+                                                contentDescription = stringResource(R.string.play_next),
+                                                modifier = Modifier.size(13.dp),
+                                            )
+                                            Spacer(Modifier.width(3.dp))
+                                            Text(
+                                                text = stringResource(R.string.play_next),
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                            )
+                                        }
                                     }
                                 }
                             }
+                        }
+                    }
+
+                    if (discoveryContent != null) {
+                        item(key = "spotify_discovery_section") {
+                            discoveryContent()
                         }
                     }
 
@@ -827,6 +870,7 @@ fun HomeScreen(
                                 )
                             }
                         }
+                    }
                     }
                 }
             } else if (selectedCategory == HomeCategory.PLAYLISTS) {

@@ -60,9 +60,12 @@ import dev.auralis.studio.ui.experience.shared.DjDeckState
 import dev.auralis.studio.ui.experience.shared.DualDeckMixSheet
 import dev.auralis.studio.ui.experience.shared.DualDeckMixState
 import dev.auralis.studio.ui.experience.shared.EqPresetOption
+import dev.auralis.studio.ui.experience.shared.EpisodeTranscriptReaderDialog
 import dev.auralis.studio.ui.experience.shared.EqualizerAndSignalDialog
 import dev.auralis.studio.ui.experience.shared.EqualizerControlState
 import dev.auralis.studio.ui.experience.shared.ExperiencePickerSheet
+import dev.auralis.studio.ui.experience.shared.PodcastsAndAudiobooksHub
+import dev.auralis.studio.ui.experience.shared.SpotifyDiscoverySection
 import dev.auralis.studio.ui.experience.shared.ReverbPresetOption
 import dev.auralis.studio.ui.experience.shared.RewindStoryDeckDialog
 import dev.auralis.studio.ui.experience.shared.RewindStorySlide as SharedRewindSlide
@@ -143,6 +146,31 @@ fun LastWaveExperienceRoot(
     val isLoadingComments by viewModel.isLoadingVideoComments.collectAsStateWithLifecycle()
     val sharedUrlResolution by viewModel.sharedUrlResolution.collectAsStateWithLifecycle()
     val isResolvingSharedUrl by viewModel.isResolvingSharedUrl.collectAsStateWithLifecycle()
+    val selectedPodcastCategory by viewModel.selectedPodcastCategory.collectAsStateWithLifecycle()
+    val podcastEpisodes by viewModel.podcastEpisodes.collectAsStateWithLifecycle()
+    val isLoadingPodcasts by viewModel.isLoadingPodcasts.collectAsStateWithLifecycle()
+    val podcastSearchQuery by viewModel.podcastSearchQuery.collectAsStateWithLifecycle()
+    val activePodcastEpisode by viewModel.activePodcastEpisode.collectAsStateWithLifecycle()
+    val podcastPlaybackMode by viewModel.podcastPlaybackMode.collectAsStateWithLifecycle()
+    val activeEpisodeTranscript by viewModel.activeEpisodeTranscript.collectAsStateWithLifecycle()
+    val isDownloadingTranscript by viewModel.isDownloadingTranscript.collectAsStateWithLifecycle()
+    val autoSavePodcastTranscripts by viewModel.autoSavePodcastTranscripts.collectAsStateWithLifecycle()
+    val podcastResumePositions by viewModel.podcastResumePositions.collectAsStateWithLifecycle()
+    val discoveryFeed by viewModel.discoveryFeed.collectAsStateWithLifecycle()
+    val isLoadingDiscovery by viewModel.isLoadingDiscovery.collectAsStateWithLifecycle()
+    var lastWavePodcastMode by rememberSaveable { mutableStateOf(false) }
+    var transcriptDialogEpisodeTitle by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(lastWavePodcastMode) {
+        if (lastWavePodcastMode && podcastEpisodes.isEmpty()) {
+            viewModel.loadPersonalizedPodcasts()
+        }
+    }
+    LaunchedEffect(tracks.size) {
+        if (tracks.isNotEmpty() && discoveryFeed.dailyMixes.isEmpty()) {
+            viewModel.refreshDiscoveryFeed()
+        }
+    }
 
     // Persistent LastWave UI preferences (accent preset + backdrop shader)
     val lwPrefs = remember { context.getSharedPreferences("lastwave_ui_prefs", Context.MODE_PRIVATE) }
@@ -411,6 +439,56 @@ fun LastWaveExperienceRoot(
                                                 onSearchPlaylists = { viewModel.searchOnlinePlaylists(it) },
                                                 onTrackMore = { contextMenuTrack = it },
                                                 onOpenSearch = { overlay = LastWaveOverlay.SEARCH },
+                                                isPodcastMode = lastWavePodcastMode,
+                                                onSelectPodcastMode = { lastWavePodcastMode = it },
+                                                podcastContent = {
+                                                    PodcastsAndAudiobooksHub(
+                                                        selectedCategory = selectedPodcastCategory,
+                                                        episodes = podcastEpisodes,
+                                                        isLoading = isLoadingPodcasts,
+                                                        searchQuery = podcastSearchQuery,
+                                                        activeEpisode = activePodcastEpisode,
+                                                        playbackMode = podcastPlaybackMode,
+                                                        activeTranscript = activeEpisodeTranscript,
+                                                        isDownloadingTranscript = isDownloadingTranscript,
+                                                        autoSaveTranscripts = autoSavePodcastTranscripts,
+                                                        resumePositions = podcastResumePositions,
+                                                        onSelectCategory = viewModel::selectPodcastCategory,
+                                                        onSearch = { q -> viewModel.searchPodcasts(q) },
+                                                        onLoadPersonalized = viewModel::loadPersonalizedPodcasts,
+                                                        onSetPlaybackMode = viewModel::setPodcastPlaybackMode,
+                                                        onSetAutoSaveTranscripts = viewModel::setAutoSavePodcastTranscripts,
+                                                        onPlayEpisode = { ep -> viewModel.playPodcastEpisode(ep) },
+                                                        onDownloadEpisode = viewModel::downloadPodcastEpisode,
+                                                        onDownloadTranscriptAndTranslation = { ep ->
+                                                            viewModel.downloadEpisodeTranscriptAndTranslation(ep, translateToLang = "ar")
+                                                        },
+                                                        onOpenTranscriptReader = { ep ->
+                                                            viewModel.loadEpisodeTranscript(ep.id)
+                                                            transcriptDialogEpisodeTitle = ep.title
+                                                        },
+                                                        accentColor = MaterialTheme.colorScheme.primary,
+                                                        cardColor = Color.White.copy(alpha = 0.08f),
+                                                        textColor = Color.White,
+                                                        secondaryTextColor = Color.White.copy(alpha = 0.72f),
+                                                    )
+                                                },
+                                                discoveryContent = {
+                                                    SpotifyDiscoverySection(
+                                                        feed = discoveryFeed,
+                                                        isLoading = isLoadingDiscovery,
+                                                        onRefresh = { viewModel.refreshDiscoveryFeed() },
+                                                        onPlayMix = { mix, idx -> viewModel.playDiscoveryMix(mix, startIndex = idx) },
+                                                        onSaveMixAsPlaylist = { mix -> viewModel.saveMixAsPlaylist(mix) },
+                                                        onStartSmartRadio = { viewModel.startSmartRadio(seedTrack = currentTrack) },
+                                                        onPlayNextLocal = viewModel::playNext,
+                                                        onPlayNextOnline = viewModel::playNext,
+                                                        accentColor = MaterialTheme.colorScheme.primary,
+                                                        cardColor = Color.White.copy(alpha = 0.08f),
+                                                        textColor = Color.White,
+                                                        secondaryTextColor = Color.White.copy(alpha = 0.72f),
+                                                    )
+                                                },
                                             )
                                         }
 
@@ -692,6 +770,20 @@ fun LastWaveExperienceRoot(
                 onExportPlaylist = { id, fmt -> viewModel.exportPlaylist(id, fmt) },
                 onImportPlaylist = { raw, name, fmt -> viewModel.importPlaylist(raw, name, fmt) },
                 onDismiss = { showPortabilitySheet = false },
+            )
+        }
+
+        transcriptDialogEpisodeTitle?.let { epTitle ->
+            EpisodeTranscriptReaderDialog(
+                episodeTitle = epTitle,
+                transcript = activeEpisodeTranscript,
+                isDownloading = isDownloadingTranscript,
+                onDownloadTranscript = {
+                    activePodcastEpisode?.let { ep ->
+                        viewModel.downloadEpisodeTranscriptAndTranslation(ep, translateToLang = "ar")
+                    }
+                },
+                onDismiss = { transcriptDialogEpisodeTitle = null },
             )
         }
 

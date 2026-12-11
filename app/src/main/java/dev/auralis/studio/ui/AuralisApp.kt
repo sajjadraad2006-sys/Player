@@ -134,6 +134,9 @@ import dev.auralis.studio.ui.experience.shared.SignalPathDialog
 import dev.auralis.studio.ui.experience.shared.SignalPathSnapshot
 import dev.auralis.studio.ui.experience.shared.SignalVerdict
 import dev.auralis.studio.ui.experience.shared.SnakeMiniGameDialog
+import dev.auralis.studio.ui.experience.shared.EpisodeTranscriptReaderDialog
+import dev.auralis.studio.ui.experience.shared.PodcastsAndAudiobooksHub
+import dev.auralis.studio.ui.experience.shared.SpotifyDiscoverySection
 import dev.auralis.studio.ui.experience.shared.UnifiedCustomizationSheet
 import dev.auralis.studio.ui.experience.shared.UnifiedCustomizationState
 import dev.auralis.studio.ui.experience.shared.UnifiedFeaturesHubDialog
@@ -295,6 +298,31 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
     val dualDeckRuntime by viewModel.dualDeckState.collectAsStateWithLifecycle()
     val lyruneDspState by viewModel.audioDspState.collectAsStateWithLifecycle()
     val lyruneOnlineRecs by viewModel.onlineRecommendations.collectAsStateWithLifecycle()
+    val selectedPodcastCategory by viewModel.selectedPodcastCategory.collectAsStateWithLifecycle()
+    val podcastEpisodes by viewModel.podcastEpisodes.collectAsStateWithLifecycle()
+    val isLoadingPodcasts by viewModel.isLoadingPodcasts.collectAsStateWithLifecycle()
+    val podcastSearchQuery by viewModel.podcastSearchQuery.collectAsStateWithLifecycle()
+    val activePodcastEpisode by viewModel.activePodcastEpisode.collectAsStateWithLifecycle()
+    val podcastPlaybackMode by viewModel.podcastPlaybackMode.collectAsStateWithLifecycle()
+    val activeEpisodeTranscript by viewModel.activeEpisodeTranscript.collectAsStateWithLifecycle()
+    val isDownloadingTranscript by viewModel.isDownloadingTranscript.collectAsStateWithLifecycle()
+    val autoSavePodcastTranscripts by viewModel.autoSavePodcastTranscripts.collectAsStateWithLifecycle()
+    val podcastResumePositions by viewModel.podcastResumePositions.collectAsStateWithLifecycle()
+    val discoveryFeed by viewModel.discoveryFeed.collectAsStateWithLifecycle()
+    val isLoadingDiscovery by viewModel.isLoadingDiscovery.collectAsStateWithLifecycle()
+    var lyrunePodcastMode by rememberSaveable { mutableStateOf(false) }
+    var transcriptDialogEpisodeTitle by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(lyrunePodcastMode) {
+        if (lyrunePodcastMode && podcastEpisodes.isEmpty()) {
+            viewModel.loadPersonalizedPodcasts()
+        }
+    }
+    LaunchedEffect(tracks.size) {
+        if (tracks.isNotEmpty() && discoveryFeed.dailyMixes.isEmpty()) {
+            viewModel.refreshDiscoveryFeed()
+        }
+    }
 
     LaunchedEffect(Unit) {
         delay(550)
@@ -472,6 +500,48 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                                     recommendationMixTracks = mix
                                 },
                                 appDisplayName = appDisplayName,
+                                isPodcastMode = lyrunePodcastMode,
+                                onSelectPodcastMode = { lyrunePodcastMode = it },
+                                podcastContent = {
+                                    PodcastsAndAudiobooksHub(
+                                        selectedCategory = selectedPodcastCategory,
+                                        episodes = podcastEpisodes,
+                                        isLoading = isLoadingPodcasts,
+                                        searchQuery = podcastSearchQuery,
+                                        activeEpisode = activePodcastEpisode,
+                                        playbackMode = podcastPlaybackMode,
+                                        activeTranscript = activeEpisodeTranscript,
+                                        isDownloadingTranscript = isDownloadingTranscript,
+                                        autoSaveTranscripts = autoSavePodcastTranscripts,
+                                        resumePositions = podcastResumePositions,
+                                        onSelectCategory = viewModel::selectPodcastCategory,
+                                        onSearch = { q -> viewModel.searchPodcasts(q) },
+                                        onLoadPersonalized = viewModel::loadPersonalizedPodcasts,
+                                        onSetPlaybackMode = viewModel::setPodcastPlaybackMode,
+                                        onSetAutoSaveTranscripts = viewModel::setAutoSavePodcastTranscripts,
+                                        onPlayEpisode = { ep -> viewModel.playPodcastEpisode(ep) },
+                                        onDownloadEpisode = viewModel::downloadPodcastEpisode,
+                                        onDownloadTranscriptAndTranslation = { ep ->
+                                            viewModel.downloadEpisodeTranscriptAndTranslation(ep, translateToLang = "ar")
+                                        },
+                                        onOpenTranscriptReader = { ep ->
+                                            viewModel.loadEpisodeTranscript(ep.id)
+                                            transcriptDialogEpisodeTitle = ep.title
+                                        },
+                                    )
+                                },
+                                discoveryContent = {
+                                    SpotifyDiscoverySection(
+                                        feed = discoveryFeed,
+                                        isLoading = isLoadingDiscovery,
+                                        onRefresh = { viewModel.refreshDiscoveryFeed() },
+                                        onPlayMix = { mix, idx -> viewModel.playDiscoveryMix(mix, startIndex = idx) },
+                                        onSaveMixAsPlaylist = { mix -> viewModel.saveMixAsPlaylist(mix) },
+                                        onStartSmartRadio = { viewModel.startSmartRadio(seedTrack = currentTrack) },
+                                        onPlayNextLocal = viewModel::playNext,
+                                        onPlayNextOnline = viewModel::playNext,
+                                    )
+                                },
                             )
                             MainDestination.LIBRARY -> LibraryScreen(
                                 tracks = tracks,
@@ -791,6 +861,20 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                         viewModel.addToQueue(trk)
                     },
                 )
+
+            transcriptDialogEpisodeTitle?.let { epTitle ->
+                EpisodeTranscriptReaderDialog(
+                    episodeTitle = epTitle,
+                    transcript = activeEpisodeTranscript,
+                    isDownloading = isDownloadingTranscript,
+                    onDownloadTranscript = {
+                        activePodcastEpisode?.let { ep ->
+                            viewModel.downloadEpisodeTranscriptAndTranslation(ep, translateToLang = "ar")
+                        }
+                    },
+                    onDismiss = { transcriptDialogEpisodeTitle = null },
+                )
+            }
 
             if (showLyruneFeaturesHub) {
                 UnifiedFeaturesHubDialog(

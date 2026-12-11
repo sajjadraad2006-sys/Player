@@ -1117,7 +1117,9 @@ private fun LyricsPage(
 ) {
     val colors = MaterialTheme.colorScheme
     val listState = rememberLazyListState()
-    val lyrics = (state as? LyricsUiState.Found)?.lyrics ?: SyncedLyrics.EMPTY
+    val lyrics = remember(state) {
+        ((state as? LyricsUiState.Found)?.lyrics ?: SyncedLyrics.EMPTY).withSynthesizedWordTimings()
+    }
     var manualQuery by remember(trackUri) { mutableStateOf("") }
     var showCandidatesSheet by remember { mutableStateOf(false) }
     var showOffsetControls by remember(trackUri) { mutableStateOf(false) }
@@ -1564,30 +1566,16 @@ private fun LyricsPage(
                         }
                         val fontScale = lyricsFontScale.coerceIn(0.75f, 1.60f)
 
-                        val adjustedPos = smoothPositionMs - lyrics.offsetMs
                         val annotatedText = if (isActive && line.hasWordTiming) {
-                            androidx.compose.ui.text.buildAnnotatedString {
-                                val words = line.words!!
-                                for (wIdx in words.indices) {
-                                    val word = words[wIdx]
-                                    val wordEnd = when {
-                                        word.endTimeMs > word.startTimeMs -> word.endTimeMs
-                                        wIdx + 1 < words.size -> words[wIdx + 1].startTimeMs
-                                        else -> word.startTimeMs + 2000L
-                                    }
-                                    val isWordCurrent = adjustedPos >= word.startTimeMs && adjustedPos < wordEnd
-                                    val isWordPassed = adjustedPos >= wordEnd
-                                    val wordColor = when {
-                                        isWordCurrent -> colors.primary
-                                        isWordPassed -> colors.primary.copy(alpha = 0.85f)
-                                        else -> colors.onSurface.copy(alpha = 0.40f)
-                                    }
-                                    val wordWeight = if (isWordCurrent) FontWeight.Bold else FontWeight.SemiBold
-                                    pushStyle(androidx.compose.ui.text.SpanStyle(color = wordColor, fontWeight = wordWeight))
-                                    append(word.text)
-                                    pop()
-                                }
-                            }
+                            dev.auralis.studio.ui.experience.shared.buildKaraokeLineAnnotatedString(
+                                line = line,
+                                activeWordIdx = lyrics.activeWordIndex(index, smoothPositionMs),
+                                positionMs = smoothPositionMs,
+                                offsetMs = lyrics.offsetMs,
+                                activeColor = colors.primary,
+                                passedColor = colors.primary.copy(alpha = 0.85f),
+                                upcomingColor = colors.onSurface.copy(alpha = 0.42f),
+                            )
                         } else null
 
                         if (annotatedText != null) {

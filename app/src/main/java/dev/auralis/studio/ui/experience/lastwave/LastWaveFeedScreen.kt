@@ -133,6 +133,10 @@ fun LastWaveFeedScreen(
     onTrackMore: (Track) -> Unit,
     onOpenSearch: () -> Unit,
     modifier: Modifier = Modifier,
+    isPodcastMode: Boolean = false,
+    onSelectPodcastMode: (Boolean) -> Unit = {},
+    podcastContent: (@Composable () -> Unit)? = null,
+    discoveryContent: (@Composable () -> Unit)? = null,
 ) {
     val tokens = LocalLastWaveTokens.current
     var selectedSection by remember { mutableStateOf<FeedChipSection?>(null) }
@@ -156,6 +160,23 @@ fun LastWaveFeedScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 180.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        if (podcastContent != null) {
+            item(key = "lastwave_mode_switcher") {
+                dev.auralis.studio.ui.experience.shared.StudioModeSwitcherBar(
+                    isPodcastMode = isPodcastMode,
+                    onSelectPodcastMode = onSelectPodcastMode,
+                    accentColor = MaterialTheme.colorScheme.primary,
+                    containerColor = Color.White.copy(alpha = 0.08f),
+                    contentColor = Color.White,
+                )
+            }
+        }
+
+        if (isPodcastMode && podcastContent != null) {
+            item(key = "lastwave_podcasts_hub") {
+                podcastContent()
+            }
+        } else {
         // Permission banner if local audio permission missing
         if (!hasAudioPermission && tracks.isEmpty()) {
             item {
@@ -453,6 +474,13 @@ fun LastWaveFeedScreen(
                     onMoreClick = { onTrackMore(track) },
                 )
             }
+        }
+
+        if (discoveryContent != null) {
+            item(key = "lastwave_discovery_section") {
+                discoveryContent()
+            }
+        }
         }
     }
 

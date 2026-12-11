@@ -93,7 +93,10 @@ import dev.auralis.studio.ui.experience.shared.DualDeckMixState
 import dev.auralis.studio.ui.experience.shared.EqPresetOption
 import dev.auralis.studio.ui.experience.shared.EqualizerAndSignalDialog
 import dev.auralis.studio.ui.experience.shared.EqualizerControlState
+import dev.auralis.studio.ui.experience.shared.EpisodeTranscriptReaderDialog
 import dev.auralis.studio.ui.experience.shared.ExperiencePickerSheet
+import dev.auralis.studio.ui.experience.shared.PodcastsAndAudiobooksHub
+import dev.auralis.studio.ui.experience.shared.SpotifyDiscoverySection
 import dev.auralis.studio.ui.experience.shared.RescueDiagnosticsDialog
 import dev.auralis.studio.ui.experience.shared.ReverbPresetOption
 import dev.auralis.studio.ui.experience.shared.RewindStoryDeckDialog
@@ -175,6 +178,31 @@ fun BitChordExperienceRoot(
     val isResolvingUrl by viewModel.isResolvingSharedUrl.collectAsStateWithLifecycle()
     val videoComments by viewModel.videoComments.collectAsStateWithLifecycle()
     val isLoadingComments by viewModel.isLoadingVideoComments.collectAsStateWithLifecycle()
+    val selectedPodcastCategory by viewModel.selectedPodcastCategory.collectAsStateWithLifecycle()
+    val podcastEpisodes by viewModel.podcastEpisodes.collectAsStateWithLifecycle()
+    val isLoadingPodcasts by viewModel.isLoadingPodcasts.collectAsStateWithLifecycle()
+    val podcastSearchQuery by viewModel.podcastSearchQuery.collectAsStateWithLifecycle()
+    val activePodcastEpisode by viewModel.activePodcastEpisode.collectAsStateWithLifecycle()
+    val podcastPlaybackMode by viewModel.podcastPlaybackMode.collectAsStateWithLifecycle()
+    val activeEpisodeTranscript by viewModel.activeEpisodeTranscript.collectAsStateWithLifecycle()
+    val isDownloadingTranscript by viewModel.isDownloadingTranscript.collectAsStateWithLifecycle()
+    val autoSavePodcastTranscripts by viewModel.autoSavePodcastTranscripts.collectAsStateWithLifecycle()
+    val podcastResumePositions by viewModel.podcastResumePositions.collectAsStateWithLifecycle()
+    val discoveryFeed by viewModel.discoveryFeed.collectAsStateWithLifecycle()
+    val isLoadingDiscovery by viewModel.isLoadingDiscovery.collectAsStateWithLifecycle()
+    var bitChordPodcastMode by rememberSaveable { mutableStateOf(false) }
+    var transcriptDialogEpisodeTitle by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(bitChordPodcastMode) {
+        if (bitChordPodcastMode && podcastEpisodes.isEmpty()) {
+            viewModel.loadPersonalizedPodcasts()
+        }
+    }
+    LaunchedEffect(tracks.size) {
+        if (tracks.isNotEmpty() && discoveryFeed.dailyMixes.isEmpty()) {
+            viewModel.refreshDiscoveryFeed()
+        }
+    }
 
     var selectedTab by rememberSaveable { mutableStateOf(BitChordTab.HOME) }
     var activeSubView by remember { mutableStateOf<BitChordSubView?>(null) }
@@ -367,6 +395,58 @@ fun BitChordExperienceRoot(
                                 },
                                 onToggleFavorite = { uri -> viewModel.toggleFavorite(uri) },
                                 onOpenReplay = { showRewindDeck = true },
+                                isPodcastMode = bitChordPodcastMode,
+                                onSelectPodcastMode = { bitChordPodcastMode = it },
+                                podcastContent = {
+                                    val bcColors = LocalBitChordColors.current
+                                    PodcastsAndAudiobooksHub(
+                                        selectedCategory = selectedPodcastCategory,
+                                        episodes = podcastEpisodes,
+                                        isLoading = isLoadingPodcasts,
+                                        searchQuery = podcastSearchQuery,
+                                        activeEpisode = activePodcastEpisode,
+                                        playbackMode = podcastPlaybackMode,
+                                        activeTranscript = activeEpisodeTranscript,
+                                        isDownloadingTranscript = isDownloadingTranscript,
+                                        autoSaveTranscripts = autoSavePodcastTranscripts,
+                                        resumePositions = podcastResumePositions,
+                                        onSelectCategory = viewModel::selectPodcastCategory,
+                                        onSearch = { q -> viewModel.searchPodcasts(q) },
+                                        onLoadPersonalized = viewModel::loadPersonalizedPodcasts,
+                                        onSetPlaybackMode = viewModel::setPodcastPlaybackMode,
+                                        onSetAutoSaveTranscripts = viewModel::setAutoSavePodcastTranscripts,
+                                        onPlayEpisode = { ep -> viewModel.playPodcastEpisode(ep) },
+                                        onDownloadEpisode = viewModel::downloadPodcastEpisode,
+                                        onDownloadTranscriptAndTranslation = { ep ->
+                                            viewModel.downloadEpisodeTranscriptAndTranslation(ep, translateToLang = "ar")
+                                        },
+                                        onOpenTranscriptReader = { ep ->
+                                            viewModel.loadEpisodeTranscript(ep.id)
+                                            transcriptDialogEpisodeTitle = ep.title
+                                        },
+                                        accentColor = bcColors.accentRed,
+                                        cardColor = bcColors.surfaceVariant,
+                                        textColor = bcColors.onBackground,
+                                        secondaryTextColor = bcColors.onSurfaceVariant,
+                                    )
+                                },
+                                discoveryContent = {
+                                    val bcColors = LocalBitChordColors.current
+                                    SpotifyDiscoverySection(
+                                        feed = discoveryFeed,
+                                        isLoading = isLoadingDiscovery,
+                                        onRefresh = { viewModel.refreshDiscoveryFeed() },
+                                        onPlayMix = { mix, idx -> viewModel.playDiscoveryMix(mix, startIndex = idx) },
+                                        onSaveMixAsPlaylist = { mix -> viewModel.saveMixAsPlaylist(mix) },
+                                        onStartSmartRadio = { viewModel.startSmartRadio(seedTrack = currentTrack) },
+                                        onPlayNextLocal = viewModel::playNext,
+                                        onPlayNextOnline = viewModel::playNext,
+                                        accentColor = bcColors.accentRed,
+                                        cardColor = bcColors.surfaceVariant,
+                                        textColor = bcColors.onBackground,
+                                        secondaryTextColor = bcColors.onSurfaceVariant,
+                                    )
+                                },
                             )
                         }
 
@@ -823,6 +903,20 @@ fun BitChordExperienceRoot(
                     showExperiencePicker = true
                 },
                 onDismiss = { showCustomization = false },
+            )
+        }
+
+        transcriptDialogEpisodeTitle?.let { epTitle ->
+            EpisodeTranscriptReaderDialog(
+                episodeTitle = epTitle,
+                transcript = activeEpisodeTranscript,
+                isDownloading = isDownloadingTranscript,
+                onDownloadTranscript = {
+                    activePodcastEpisode?.let { ep ->
+                        viewModel.downloadEpisodeTranscriptAndTranslation(ep, translateToLang = "ar")
+                    }
+                },
+                onDismiss = { transcriptDialogEpisodeTitle = null },
             )
         }
 

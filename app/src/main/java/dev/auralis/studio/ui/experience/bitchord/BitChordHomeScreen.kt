@@ -91,6 +91,10 @@ fun BitChordHomeScreen(
     onOpenArtist: (String, List<Track>) -> Unit,
     onToggleFavorite: (String) -> Unit,
     onOpenReplay: () -> Unit,
+    isPodcastMode: Boolean = false,
+    onSelectPodcastMode: (Boolean) -> Unit = {},
+    podcastContent: (@Composable () -> Unit)? = null,
+    discoveryContent: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalBitChordColors.current
 
@@ -188,6 +192,27 @@ fun BitChordHomeScreen(
             }
         }
 
+        // Mode Switcher (Music <-> Podcasts & Audiobooks)
+        if (podcastContent != null) {
+            item(key = "bitchord_mode_switcher") {
+                dev.auralis.studio.ui.experience.shared.StudioModeSwitcherBar(
+                    isPodcastMode = isPodcastMode,
+                    onSelectPodcastMode = onSelectPodcastMode,
+                    accentColor = colors.accentRed,
+                    containerColor = colors.surfaceVariant,
+                    contentColor = colors.onBackground,
+                    modifier = Modifier.padding(horizontal = BitChordDimens.PageGutter),
+                )
+            }
+        }
+
+        if (isPodcastMode && podcastContent != null) {
+            item(key = "bitchord_podcasts_hub") {
+                Box(modifier = Modifier.padding(horizontal = BitChordDimens.PageGutter)) {
+                    podcastContent()
+                }
+            }
+        } else {
         // Top Picks 3:4 portrait hero shelf
         item(key = "home_top_picks") {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -623,6 +648,15 @@ fun BitChordHomeScreen(
                     }
                 }
             }
+        }
+
+        if (discoveryContent != null) {
+            item(key = "bitchord_discovery_section") {
+                Box(modifier = Modifier.padding(horizontal = BitChordDimens.PageGutter)) {
+                    discoveryContent()
+                }
+            }
+        }
         }
 
     }

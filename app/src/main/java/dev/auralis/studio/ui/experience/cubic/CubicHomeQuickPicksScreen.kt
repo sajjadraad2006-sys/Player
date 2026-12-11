@@ -121,6 +121,10 @@ fun CubicHomeQuickPicksScreen(
     onExportPlaylist: suspend (Long, PlaylistPortabilityFormat) -> String,
     onImportPlaylist: suspend (String, String?, PlaylistPortabilityFormat?) -> Result<*>,
     modifier: Modifier = Modifier,
+    isPodcastMode: Boolean = false,
+    onSelectPodcastMode: (Boolean) -> Unit = {},
+    podcastContent: (@Composable () -> Unit)? = null,
+    discoveryContent: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalCubicPalette.current
     var picksMode by remember { mutableStateOf(QuickPicksMode.MOST_PLAYED) }
@@ -147,6 +151,23 @@ fun CubicHomeQuickPicksScreen(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 120.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
+        if (podcastContent != null) {
+            item(key = "cubic_mode_switcher") {
+                dev.auralis.studio.ui.experience.shared.StudioModeSwitcherBar(
+                    isPodcastMode = isPodcastMode,
+                    onSelectPodcastMode = onSelectPodcastMode,
+                    accentColor = palette.accent,
+                    containerColor = palette.background2.copy(alpha = 0.72f),
+                    contentColor = palette.text,
+                )
+            }
+        }
+
+        if (isPodcastMode && podcastContent != null) {
+            item(key = "cubic_podcasts_hub") {
+                podcastContent()
+            }
+        } else {
         // 1. Personalized Greeting & Time/Mood Welcome Banner
         item {
             CubicWelcomeBanner(
@@ -601,6 +622,13 @@ fun CubicHomeQuickPicksScreen(
                 onImportPlaylist = onImportPlaylist,
                 onOpenFullBridge = onOpenExportifyTab,
             )
+        }
+
+        if (discoveryContent != null) {
+            item(key = "cubic_discovery_section") {
+                discoveryContent()
+            }
+        }
         }
     }
 }

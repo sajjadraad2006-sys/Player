@@ -1379,15 +1379,28 @@ fun ModernLyricsView(
                 }
             }
             is LyricsUiState.Found -> {
-                val syncedLyrics = lyricsState.lyrics
+                val syncedLyrics = remember(lyricsState.lyrics) {
+                    lyricsState.lyrics.withSynthesizedWordTimings()
+                }
                 val activeIdx = syncedLyrics.activeIndex(positionMs)
                 val listState = rememberLazyListState()
-                LaunchedEffect(activeIdx) {
-                    if (activeIdx >= 0 && syncedLyrics.synced) {
+                var autoFollow by remember(syncedLyrics.source, syncedLyrics.lines.size) { mutableStateOf(true) }
+
+                LaunchedEffect(listState) {
+                    listState.interactionSource.interactions.collect { interaction ->
+                        if (interaction is androidx.compose.foundation.interaction.DragInteraction.Start) {
+                            autoFollow = false
+                        }
+                    }
+                }
+
+                LaunchedEffect(activeIdx, autoFollow) {
+                    if (activeIdx >= 0 && autoFollow && syncedLyrics.synced) {
                         listState.animateScrollToItem((activeIdx - 1).coerceAtLeast(0))
                     }
                 }
 
+                Box(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
@@ -1396,6 +1409,14 @@ fun ModernLyricsView(
                 ) {
                     itemsIndexed(syncedLyrics.lines) { idx, line ->
                         val isActive = idx == activeIdx || (!syncedLyrics.synced && idx == 0)
+                        val distance = if (activeIdx >= 0) kotlin.math.abs(idx - activeIdx) else 1
+                        val lineAlpha = when {
+                            !syncedLyrics.synced -> 0.92f
+                            isActive -> 1.0f
+                            distance == 1 -> 0.68f
+                            distance == 2 -> 0.48f
+                            else -> 0.34f
+                        }
                         val scale by animateFloatAsState(
                             targetValue = if (isActive && lyricsStyle != LastWaveLyricsStyle.DEFAULT) 1.05f else 1f,
                             label = "lyricScale",
@@ -1421,7 +1442,10 @@ fun ModernLyricsView(
                                     },
                                 )
                                 .clickable {
-                                    if (line.timeMs >= 0L) onSeekTo(syncedLyrics.seekPositionFor(line))
+                                    if (line.timeMs >= 0L) {
+                                        onSeekTo(syncedLyrics.seekPositionFor(line))
+                                        autoFollow = true
+                                    }
                                 }
                                 .padding(horizontal = 10.dp, vertical = 6.dp)
                                 .graphicsLayer {
@@ -1430,49 +1454,65 @@ fun ModernLyricsView(
                                 },
                         ) {
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                if (isActive && line.hasWordTiming && line.words != null) {
-                                    val adjPos = positionMs - syncedLyrics.offsetMs
-                                    val styled = buildAnnotatedString {
-                                        line.words.forEach { w ->
-                                            val spoken = adjPos >= w.startTimeMs
-                                            withStyle(
-                                                SpanStyle(
-                                                    color = if (spoken) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.55f),
-                                                    fontWeight = FontWeight.Black,
-                                                ),
-                                            ) {
-                                                append(w.text)
-                                                append(" ")
-                                            }
-                                        }
-                                    }
-                                    Text(text = styled, fontSize = baseSize, lineHeight = baseSize * 1.32f)
+                                if (isActive && line.hasWordTiming) {
+                                    val styled = dev.auralis.studio.ui.experience.shared.buildKaraokeLineAnnotatedString(
+                                        line = line,
+                                        activeWordIdx = syncedLyrics.activeWordIndex(idx, positionMs),
+                                        positionMs = positionMs,
+                                        offsetMs = syncedLyrics.offsetMs,
+                                        activeColor = MaterialTheme.colorScheme.primary,
+                                        passedColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.82f),
+                                        upcomingColor = Color.White.copy(alpha = 0.48f),
+                                    )
+                                    Text(
+                                        text = styled ?: buildAnnotatedString { append(line.text) },
+                                        style = androidx.compose.ui.text.TextStyle(
+                                            fontSize = baseSize,
+                                            lineHeight = baseSize * 1.32f,
+                                            textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                                        ),
+                                    )
                                 } else {
                                     Text(
                                         text = line.text,
-                                        fontSize = baseSize,
-                                        lineHeight = baseSize * 1.32f,
-                                        fontWeight = if (isActive) FontWeight.Black else FontWeight.SemiBold,
+                                        style = androidx.compose.ui.text.TextStyle(
+                                            fontSize = baseSize,
+                                            lineHeight = baseSize * 1.32f,
+                                            fontWeight = if (isActive) FontWeight.Black else FontWeight.SemiBold,
+                                            textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                                        ),
                                         color = when {
                                             isActive -> when (lyricsStyle) {
                                                 LastWaveLyricsStyle.FLOW,
                                                 LastWaveLyricsStyle.SWEPT -> MaterialTheme.colorScheme.primary
                                                 else -> Color.White
                                             }
-                                            else -> Color.White.copy(alpha = 0.45f)
+                                            else -> Color.White.copy(alpha = lineAlpha)
                                         },
                                     )
                                 }
                                 line.translation?.takeIf { it.isNotBlank() }?.let { trans ->
                                     Text(
                                         text = trans,
-                                        fontSize = (13f * fontScale).sp,
+                                        style = androidx.compose.ui.text.TextStyle(
+                                            fontSize = (13f * fontScale).sp,
+                                            textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                                        ),
                                         color = MaterialTheme.colorScheme.secondary.copy(alpha = if (isActive) 0.95f else 0.55f),
                                     )
                                 }
                             }
                         }
                     }
+                }
+                if (syncedLyrics.synced && !autoFollow && activeIdx >= 0) {
+                    androidx.compose.material3.FilledTonalButton(
+                        onClick = { autoFollow = true },
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(10.dp),
+                    ) {
+                        Text(androidx.compose.ui.res.stringResource(dev.auralis.studio.R.string.lyrics_resume_sync))
+                    }
+                }
                 }
             }
         }

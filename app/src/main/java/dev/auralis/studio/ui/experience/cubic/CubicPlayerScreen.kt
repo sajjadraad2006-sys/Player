@@ -386,6 +386,7 @@ fun CubicPlayerScreen(
                     track = track,
                     lyricsState = lyricsState,
                     activeIndex = activeLyricIndex,
+                    positionMs = positionMs,
                     fgColor = fgColor,
                     fgSecondary = fgSecondary,
                     accent = activeAccent,
@@ -1058,6 +1059,7 @@ private fun CubicLyricsFullPanel(
     track: Track?,
     lyricsState: LyricsUiState,
     activeIndex: Int,
+    positionMs: Long,
     fgColor: Color,
     fgSecondary: Color,
     accent: Color,
@@ -1074,10 +1076,21 @@ private fun CubicLyricsFullPanel(
     modifier: Modifier = Modifier,
 ) {
     val listState = rememberLazyListState()
-    val found = (lyricsState as? LyricsUiState.Found)?.lyrics
+    val found = remember(lyricsState) {
+        (lyricsState as? LyricsUiState.Found)?.lyrics?.withSynthesizedWordTimings()
+    }
+    var autoFollow by remember(found?.source, found?.lines?.size) { mutableStateOf(true) }
 
-    LaunchedEffect(activeIndex) {
-        if (activeIndex >= 0) {
+    LaunchedEffect(listState) {
+        listState.interactionSource.interactions.collect { interaction ->
+            if (interaction is androidx.compose.foundation.interaction.DragInteraction.Start) {
+                autoFollow = false
+            }
+        }
+    }
+
+    LaunchedEffect(activeIndex, autoFollow) {
+        if (activeIndex >= 0 && autoFollow) {
             runCatching { listState.animateScrollToItem((activeIndex - 2).coerceAtLeast(0)) }
         }
     }
@@ -1166,14 +1179,23 @@ private fun CubicLyricsFullPanel(
                     }
                 }
                 is LyricsUiState.Found -> {
+                    val syncedLyrics = found ?: lyricsState.lyrics.withSynthesizedWordTimings()
                     LazyColumn(
                         state = listState,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = PaddingValues(vertical = 24.dp),
                         modifier = Modifier.fillMaxSize(),
                     ) {
-                        itemsIndexed(lyricsState.lyrics.lines) { idx, line ->
+                        itemsIndexed(syncedLyrics.lines) { idx, line ->
                             val isActive = idx == activeIndex
+                            val distance = if (activeIndex >= 0) kotlin.math.abs(idx - activeIndex) else 1
+                            val lineAlpha = when {
+                                !syncedLyrics.synced -> 0.92f
+                                isActive -> 1.0f
+                                distance == 1 -> 0.72f
+                                distance == 2 -> 0.52f
+                                else -> 0.36f
+                            }
                             val lineScale by animateFloatAsState(
                                 targetValue = when {
                                     isActive && lyricsStyle == LastWaveLyricsStyle.FLOW -> 1.05f
@@ -1202,31 +1224,69 @@ private fun CubicLyricsFullPanel(
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(lineBg)
                                     .then(lineBorder)
-                                    .clickable(enabled = lyricsState.lyrics.synced && line.timeMs >= 0L) {
-                                        onSeekTo(lyricsState.lyrics.seekPositionFor(line))
+                                    .clickable(enabled = syncedLyrics.synced && line.timeMs >= 0L) {
+                                        onSeekTo(syncedLyrics.seekPositionFor(line))
+                                        autoFollow = true
                                     }
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                             ) {
-                                val textColor = when {
-                                    isActive && lyricsStyle == LastWaveLyricsStyle.SWEPT -> accent
-                                    isActive -> Color.White
-                                    else -> fgSecondary
+                                val wordAnnotated = if (isActive && line.hasWordTiming) {
+                                    dev.auralis.studio.ui.experience.shared.buildKaraokeLineAnnotatedString(
+                                        line = line,
+                                        activeWordIdx = syncedLyrics.activeWordIndex(idx, positionMs),
+                                        positionMs = positionMs,
+                                        offsetMs = syncedLyrics.offsetMs,
+                                        activeColor = if (lyricsStyle == LastWaveLyricsStyle.SWEPT) accent else Color.White,
+                                        passedColor = Color.White.copy(alpha = 0.88f),
+                                        upcomingColor = fgSecondary.copy(alpha = 0.48f),
+                                    )
+                                } else null
+
+                                if (wordAnnotated != null) {
+                                    Text(
+                                        text = wordAnnotated,
+                                        style = androidx.compose.ui.text.TextStyle(
+                                            fontSize = (21f * fontScale).sp,
+                                            lineHeight = (29f * fontScale).sp,
+                                            textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                                        ),
+                                    )
+                                } else {
+                                    val textColor = when {
+                                        isActive && lyricsStyle == LastWaveLyricsStyle.SWEPT -> accent
+                                        isActive -> Color.White
+                                        else -> fgSecondary.copy(alpha = lineAlpha)
+                                    }
+                                    Text(
+                                        text = line.text.ifBlank { "..." },
+                                        color = textColor,
+                                        style = androidx.compose.ui.text.TextStyle(
+                                            fontSize = ((if (isActive) 21f else 17f) * fontScale).sp,
+                                            fontWeight = if (isActive) FontWeight.Black else FontWeight.Medium,
+                                            textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                                        ),
+                                    )
                                 }
-                                Text(
-                                    text = line.text.ifBlank { "..." },
-                                    color = textColor,
-                                    fontSize = ((if (isActive) 21f else 17f) * fontScale).sp,
-                                    fontWeight = if (isActive) FontWeight.Black else FontWeight.Medium,
-                                )
                                 line.translation?.takeIf { it.isNotBlank() }?.let { translated ->
                                     Text(
                                         text = translated,
-                                        color = accent.copy(alpha = 0.92f),
-                                        fontSize = (14f * fontScale).sp,
+                                        color = accent.copy(alpha = if (isActive) 0.92f else 0.56f),
+                                        style = androidx.compose.ui.text.TextStyle(
+                                            fontSize = (14f * fontScale).sp,
+                                            textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                                        ),
                                         modifier = Modifier.padding(top = 2.dp),
                                     )
                                 }
                             }
+                        }
+                    }
+                    if (syncedLyrics.synced && !autoFollow && activeIndex >= 0) {
+                        androidx.compose.material3.FilledTonalButton(
+                            onClick = { autoFollow = true },
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(10.dp),
+                        ) {
+                            Text(androidx.compose.ui.res.stringResource(dev.auralis.studio.R.string.lyrics_resume_sync))
                         }
                     }
                 }
