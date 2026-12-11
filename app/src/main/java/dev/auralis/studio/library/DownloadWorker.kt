@@ -491,7 +491,11 @@ class DownloadWorker(
         }
 
         // 2. Permission re-evaluation at worker execution time (authoritative)
-        val annotatedMedia = DownloadCapabilityEvaluator.annotateMedia(media)
+        val annotatedMedia = DownloadCapabilityEvaluator.annotateMedia(
+            media = media,
+            allowLongForm = descriptor.allowLongForm,
+            isPodcastOrAudiobook = descriptor.isPodcastOrAudiobook,
+        )
 
         // 3. Format selection
         val selectedFormat = ResolverFormatSelector.selectBestDescriptor(
@@ -499,7 +503,19 @@ class DownloadWorker(
             preference = descriptor.qualityPreference,
             formatHint = descriptor.formatHint,
             requirePermittedDownload = true,
-        ) ?: return FreshResolutionResult.TerminalFailure("No permitted direct formats available", ResolverErrorCode.FormatUnavailable)
+        ) ?: run {
+            val reason = when {
+                annotatedMedia.formats.isEmpty() ->
+                    "No playable or downloadable formats were returned by the source"
+                annotatedMedia.formats.none { it.resolutionMode == ResolutionMode.DIRECT_RESOURCE } ->
+                    "Only segmented (HLS/DASH) streams are available; direct download is not supported"
+                annotatedMedia.formats.none { it.downloadCapability == DownloadCapability.PERMITTED } ->
+                    "Download is not permitted for this source"
+                else ->
+                    "No permitted direct formats available"
+            }
+            return FreshResolutionResult.TerminalFailure(reason, ResolverErrorCode.FormatUnavailable)
+        }
 
         // 4. Hard invariants
         if (selectedFormat.resolutionMode != ResolutionMode.DIRECT_RESOURCE ||

@@ -6,6 +6,7 @@ Supports QuickJS-NG JavaScript runtime and yt-dlp-ejs.
 
 import ipaddress
 import json
+import logging
 import os
 import re
 import socket
@@ -43,6 +44,10 @@ except Exception:
 
 _configured_qjs_path: Optional[str] = None
 _real_extraction_succeeded: bool = False
+logger = logging.getLogger("lrr_extractor")
+
+RESILIENT_AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best[acodec!=none]/best"
+YOUTUBE_PLAYER_CLIENTS = ["android_vr", "ios", "tv", "web_safari", "default"]
 
 # Maximum allowed serialized IPC payload size (512 KB)
 MAX_BINDER_PAYLOAD_BYTES = 512 * 1024
@@ -450,7 +455,7 @@ def _normalize_format_descriptors(
         return descriptors
 
     for f in raw_formats:
-        url = f.get("url")
+        url = f.get("url") or f.get("manifest_url")
         if not url:
             continue
 
@@ -516,6 +521,10 @@ def _normalize_format_descriptors(
     return descriptors[:20]
 
 
+def _format_url(fmt: Dict[str, Any]) -> str:
+    return (fmt.get("url") or fmt.get("manifest_url") or "").strip()
+
+
 def _extract_best_lease(
     raw_formats: List[Dict[str, Any]],
     request_id: str,
@@ -525,37 +534,35 @@ def _extract_best_lease(
     if not raw_formats:
         return None
 
+    eligible = [
+        f for f in raw_formats
+        if _format_url(f)
+        and _classify_media_kind(f) in ("AUDIO_ONLY", "MUXED_AUDIO_VIDEO")
+        and _classify_drm_state(f, info) == "NONE"
+    ]
+    if not eligible:
+        return None
+
     candidate = None
     if format_hint:
-        for f in raw_formats:
-            if str(f.get("format_id")) == str(format_hint) and f.get("url"):
+        for f in eligible:
+            if str(f.get("format_id")) == str(format_hint):
                 candidate = f
                 break
 
     if not candidate:
-        # Pick best audio-only format with direct URL
-        audio_formats = [f for f in raw_formats if _classify_media_kind(f) == "AUDIO_ONLY" and f.get("url")]
-        if audio_formats:
-            audio_formats.sort(
-                key=lambda f: (
-                    1 if str(f.get("ext") or "").lower() in ("m4a", "mp4") else 0,
-                    f.get("abr") or f.get("tbr") or 0,
-                ),
-                reverse=True,
-            )
-            candidate = audio_formats[0]
-        else:
-            # Fallback to muxed audio/video format with direct URL (e.g. format 18 MP4)
-            muxed_formats = [f for f in raw_formats if _classify_media_kind(f) == "MUXED_AUDIO_VIDEO" and f.get("url")]
-            if muxed_formats:
-                candidate = muxed_formats[0]
-            else:
-                candidate = next((f for f in raw_formats if f.get("url") and _classify_media_kind(f) != "UNKNOWN"), None)
+        def _lease_rank(f: Dict[str, Any]) -> Tuple[int, int, int, float, str]:
+            mode, _, _ = _classify_format_delivery(f, info)
+            mode_score = 2 if mode == "DIRECT_RESOURCE" else (1 if mode == "SEGMENTED_RESOURCE" else 0)
+            kind_score = 1 if _classify_media_kind(f) == "AUDIO_ONLY" else 0
+            ext_score = 1 if str(f.get("ext") or "").lower() in ("m4a", "mp4") else 0
+            bitrate = float(f.get("abr") or f.get("tbr") or 0)
+            return (mode_score, kind_score, ext_score, bitrate, str(f.get("format_id") or ""))
 
-    if not candidate:
-        return None
+        eligible.sort(key=_lease_rank, reverse=True)
+        candidate = eligible[0]
 
-    url = candidate.get("url") or ""
+    url = _format_url(candidate)
     if not url:
         return None
 
@@ -607,7 +614,7 @@ def _normalize_media(
     # Legacy raw format list for backward compatibility
     raw_formats_dto = []
     for f in raw_formats[:20]:
-        u = f.get("url") or ""
+        u = _format_url(f)
         if u:
             raw_formats_dto.append({
                 "formatId": str(f.get("format_id") or "unknown"),
@@ -680,7 +687,12 @@ def _map_exception_to_error(e: Exception, source_url: str) -> Dict[str, Any]:
         code = "NetworkUnavailable"
         retryable = True
         user_msg = "Network connection unavailable."
-    elif "format is not available" in err_str.lower() or "requested format not available" in err_str.lower():
+    elif (
+        "format is not available" in err_str.lower()
+        or "requested format not available" in err_str.lower()
+        or "no usable formats" in err_str.lower()
+        or "no video formats" in err_str.lower()
+    ):
         code = "FormatUnavailable"
         user_msg = "The requested audio format is not available."
     elif "copyright" in err_str.lower() or "drm" in err_str.lower():
@@ -707,6 +719,70 @@ def _map_exception_to_error(e: Exception, source_url: str) -> Dict[str, Any]:
         "safeUserMessage": user_msg,
         "debugDetails": f"{type(e).__name__}: {err_str}",
     }
+
+
+def _is_youtube_url(url: str) -> bool:
+    if not url:
+        return False
+    lower = url.lower()
+    return (
+        "youtube.com" in lower
+        or "youtu.be" in lower
+        or "youtube-nocookie.com" in lower
+    )
+
+
+def _has_usable_formats(info: Optional[Dict[str, Any]]) -> bool:
+    if not info or not isinstance(info, dict):
+        return False
+    if info.get("_type") == "playlist" and info.get("entries"):
+        return True
+    raw_formats = info.get("formats") or []
+    for f in raw_formats:
+        if _format_url(f) and _classify_media_kind(f) in ("AUDIO_ONLY", "MUXED_AUDIO_VIDEO"):
+            return True
+    return bool(info.get("url"))
+
+
+def _extract_with_client_fallback(source_url: str, base_opts: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    Executes yt-dlp extract_info with resilient multi-client fallback for YouTube
+    (android_vr -> ios -> tv -> web_safari -> default) and returns the first
+    result containing usable audio/muxed formats.
+    """
+    if not _is_youtube_url(source_url):
+        with yt_dlp.YoutubeDL(base_opts) as ydl:
+            return ydl.extract_info(source_url, download=False)
+
+    last_err: Optional[Exception] = None
+    for client in YOUTUBE_PLAYER_CLIENTS:
+        attempt_opts = dict(base_opts)
+        if client != "default":
+            attempt_opts["extractor_args"] = {
+                "youtube": {
+                    "player_client": [client],
+                }
+            }
+        else:
+            attempt_opts.pop("extractor_args", None)
+
+        try:
+            with yt_dlp.YoutubeDL(attempt_opts) as ydl:
+                candidate = ydl.extract_info(source_url, download=False)
+            if _has_usable_formats(candidate):
+                return candidate
+            last_err = RuntimeError(f"Requested format is not available (client '{client}' returned no usable formats)")
+            logger.info("Client %s returned no usable formats for %s; trying next client", client, _sanitize_url(source_url))
+        except Exception as err:
+            err_lower = str(err).lower()
+            if "unsupported url" in err_lower or "no suitable extractor" in err_lower:
+                raise err
+            last_err = err
+            logger.info("Client %s failed for %s: %s; trying next client", client, _sanitize_url(source_url), err)
+
+    if last_err is not None:
+        raise last_err
+    return None
 
 
 def _execute_extraction(request_json: str, is_resolve: bool) -> str:
@@ -769,17 +845,13 @@ def _execute_extraction(request_json: str, is_resolve: bool) -> str:
             "skip_download": True,
             "extract_flat": False,
             "ignoreerrors": False,
+            "ignore_no_formats_error": True,
             "no_color": True,
             "socket_timeout": 15,
             "noplaylist": True,
-            "format": "bestaudio/best",
-            "youtube_include_dash_manifest": False,
-            "youtube_include_hls_manifest": False,
-            "extractor_args": {
-                "youtube": {
-                    "player_client": ["android_music", "android"],
-                }
-            },
+            "format": RESILIENT_AUDIO_FORMAT,
+            "youtube_include_dash_manifest": True,
+            "youtube_include_hls_manifest": True,
         }
 
         # Apply strictly whitelisted extraOptions
@@ -793,23 +865,7 @@ def _execute_extraction(request_json: str, is_resolve: bool) -> str:
         if qjs and os.path.exists(qjs):
             ydl_opts["js_runtimes"] = {"quickjs": {"path": qjs}}
 
-        try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                info = ydl.extract_info(source_url, download=False)
-        except Exception as first_err:
-            first_err_str = str(first_err).lower()
-            if "sign in" in first_err_str or "bot" in first_err_str or "login" in first_err_str or "authentication" in first_err_str:
-                logger.info(f"Bot/auth challenge detected, executing visionos fallback: {first_err}")
-                fallback_opts = dict(ydl_opts)
-                fallback_opts["extractor_args"] = {
-                    "youtube": {
-                        "player_client": ["ios", "visionos", "mweb"],
-                    }
-                }
-                with yt_dlp.YoutubeDL(fallback_opts) as ydl_fb:
-                    info = ydl_fb.extract_info(source_url, download=False)
-            else:
-                raise first_err
+        info = _extract_with_client_fallback(source_url, ydl_opts)
 
         if not info:
             return json.dumps({

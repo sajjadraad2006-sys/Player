@@ -20,11 +20,19 @@ object ResolverFormatSelector {
         preference: AudioQualityPreference = AudioQualityPreference.BEST,
         formatHint: String? = null,
         requirePermittedDownload: Boolean = true,
+        allowSegmentedFallback: Boolean = !requirePermittedDownload,
     ): ResolvedFormatDescriptor? {
         val eligible = formats.filter {
-            it.resolutionMode == ResolutionMode.DIRECT_RESOURCE &&
+            val isPlayableAudio = it.mediaKind == MediaKind.AUDIO_ONLY || it.mediaKind == MediaKind.MUXED_AUDIO_VIDEO
+            val isModeEligible = when (it.resolutionMode) {
+                ResolutionMode.DIRECT_RESOURCE -> it.blockReason == DeliveryBlockReason.NONE
+                ResolutionMode.SEGMENTED_RESOURCE -> allowSegmentedFallback &&
+                    (it.blockReason == DeliveryBlockReason.NONE || it.blockReason == DeliveryBlockReason.SEGMENTED_STREAM)
+                ResolutionMode.ENGINE_REQUIRED -> false
+            }
+            isPlayableAudio &&
+                isModeEligible &&
                 it.drmState == DrmState.NONE &&
-                it.blockReason == DeliveryBlockReason.NONE &&
                 !it.deliveryRequirements.hasDrm &&
                 (!requirePermittedDownload || it.downloadCapability == DownloadCapability.PERMITTED)
         }
@@ -37,7 +45,8 @@ object ResolverFormatSelector {
         }
 
         val sorted = eligible.sortedWith(
-            compareByDescending<ResolvedFormatDescriptor> { it.mediaKind == MediaKind.AUDIO_ONLY }
+            compareByDescending<ResolvedFormatDescriptor> { it.resolutionMode == ResolutionMode.DIRECT_RESOURCE }
+                .thenByDescending { it.mediaKind == MediaKind.AUDIO_ONLY }
                 .thenByDescending { format ->
                     val ext = (format.extension ?: format.container ?: "").lowercase()
                     PREFERRED_CONTAINERS.indexOf(ext).let { if (it >= 0) 100 - it else 0 }

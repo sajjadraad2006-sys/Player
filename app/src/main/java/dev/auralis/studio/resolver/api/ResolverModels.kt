@@ -368,6 +368,8 @@ data class ResolverDownloadDescriptor(
     val recordingIdentity: String = deriveRecordingIdentity(artist, title),
     val downloadCapability: DownloadCapability = DownloadCapability.UNKNOWN,
     val downloadCapabilityBasis: DownloadCapabilityBasis = DownloadCapabilityBasis.NONE,
+    val allowLongForm: Boolean = false,
+    val isPodcastOrAudiobook: Boolean = false,
 ) {
     val downloadKey: String
         get() {

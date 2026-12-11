@@ -3,6 +3,15 @@ package dev.auralis.studio.lyrics
 import dev.auralis.studio.core.model.LyricsLine
 import dev.auralis.studio.core.model.LyricsSource
 import dev.auralis.studio.core.model.SyncedLyrics
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import org.junit.Assert.assertEquals
@@ -161,5 +170,94 @@ class YouTubeCaptionsClientTest {
         )
         assertEquals(0, lyrics.activeIndex(25_000L))
         assertEquals(25_000L, lyrics.seekPositionFor(lyrics.lines[0]))
+    }
+
+    @Test
+    fun parseCaptionsPayload_parsesWebVttInlineWordTimestamps() {
+        val client = YouTubeCaptionsClient()
+        try {
+            val vtt = """
+                WEBVTT
+
+                00:00:04.200 --> 00:00:07.000
+                Hello<00:00:04.700><c> world</c><00:00:05.200><c> today</c>
+            """.trimIndent()
+
+            val lines = client.parseCaptionsPayload(vtt)
+            assertEquals(1, lines.size)
+            assertEquals(4200L, lines[0].timeMs)
+            assertEquals("Hello world today", lines[0].text)
+            assertTrue(lines[0].hasWordTiming)
+            val words = lines[0].words!!
+            assertEquals(3, words.size)
+            assertEquals("Hello ", words[0].text)
+            assertEquals(4200L, words[0].startTimeMs)
+            assertEquals("world ", words[1].text)
+            assertEquals(4700L, words[1].startTimeMs)
+            assertEquals("today", words[2].text)
+            assertEquals(5200L, words[2].startTimeMs)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun fetchTranscript_fetchesVideoIdCaptionsWithoutTranslationByDefault() = runTest {
+        val mockClient = HttpClient(MockEngine) {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true; isLenient = true })
+            }
+            engine {
+                addHandler { request ->
+                    val url = request.url.toString()
+                    when {
+                        url.contains("/youtubei/v1/player") -> respond(
+                            content = """
+                                {
+                                  "captions": {
+                                    "playerCaptionsTracklistRenderer": {
+                                      "captionTracks": [
+                                        { "baseUrl": "https://example.com/timedtext?v=dQw4w9WgXcQ", "languageCode": "en" }
+                                      ]
+                                    }
+                                  }
+                                }
+                            """.trimIndent(),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        url.contains("example.com/timedtext") -> respond(
+                            content = """
+                                {
+                                  "events": [
+                                    { "tStartMs": 1000, "segs": [ { "utf8": "Welcome", "tOffsetMs": 0 }, { "utf8": " listeners", "tOffsetMs": 400 } ] },
+                                    { "tStartMs": 3000, "segs": [ { "utf8": "To the podcast" } ] }
+                                  ]
+                                }
+                            """.trimIndent(),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+
+        val client = YouTubeCaptionsClient(httpClient = mockClient)
+        try {
+            val result = client.fetchTranscript("dQw4w9WgXcQ")
+            assertNotNull(result)
+            assertEquals("dQw4w9WgXcQ", result!!.videoId)
+            assertTrue(result.lyrics.synced)
+            assertEquals(2, result.lyrics.lines.size)
+            assertEquals("Welcome listeners", result.lyrics.lines[0].text)
+            assertTrue(result.lyrics.lines[0].hasWordTiming)
+            assertEquals("To the podcast", result.lyrics.lines[1].text)
+            // Opt-in: no translation unless targetLang is requested
+            assertEquals(null, result.lyrics.lines[0].translation)
+        } finally {
+            client.close()
+        }
     }
 }

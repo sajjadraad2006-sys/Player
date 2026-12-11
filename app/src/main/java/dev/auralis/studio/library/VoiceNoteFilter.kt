@@ -165,7 +165,12 @@ object VoiceNoteFilter {
         durationMs: Long = 0L,
         mimeType: String? = null,
         channelCount: Int? = null,
+        allowLongForm: Boolean = false,
+        isPodcastOrAudiobook: Boolean = false,
     ): Boolean {
+        if (isPodcastOrAudiobook || allowLongForm) {
+            return false
+        }
         val cleanPath = (path.orEmpty() + "/" + relativePath.orEmpty() + "/" + bucketName.orEmpty())
             .replace('\\', '/')
             .lowercase()

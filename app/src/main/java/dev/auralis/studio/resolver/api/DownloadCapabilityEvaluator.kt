@@ -84,6 +84,8 @@ object DownloadCapabilityEvaluator {
         license: String? = null,
         licenseUrl: String? = null,
         isTestFixture: Boolean = false,
+        allowLongForm: Boolean = false,
+        isPodcastOrAudiobook: Boolean = false,
     ): EvaluationResult {
         if (isTestFixture) {
             return EvaluationResult(DownloadCapability.PERMITTED, DownloadCapabilityBasis.TEST_FIXTURE)
@@ -129,7 +131,16 @@ object DownloadCapabilityEvaluator {
             )
         }
 
-        // ── 4. Generic / Unknown Web Resources Default to UNKNOWN ────────────
+        // ── 4. Long-form Podcast / Audiobook Explicit User Download ───────────
+        if (isPodcastOrAudiobook || allowLongForm) {
+            return EvaluationResult(
+                capability = DownloadCapability.PERMITTED,
+                basis = DownloadCapabilityBasis.PROVIDER_EXPLICIT,
+                recognizedLicense = parsedLicense,
+            )
+        }
+
+        // ── 5. Generic / Unknown Web Resources Default to UNKNOWN ────────────
         // Never assume HTTP 200 + .mp3 = PERMITTED.
         return EvaluationResult(
             capability = DownloadCapability.UNKNOWN,
@@ -141,11 +152,18 @@ object DownloadCapabilityEvaluator {
     /**
      * Annotates all formats in a [ResolvedMedia] instance with evaluated capabilities.
      */
-    fun annotateMedia(media: ResolvedMedia, isTestFixture: Boolean = false): ResolvedMedia {
+    fun annotateMedia(
+        media: ResolvedMedia,
+        isTestFixture: Boolean = false,
+        allowLongForm: Boolean = false,
+        isPodcastOrAudiobook: Boolean = false,
+    ): ResolvedMedia {
         val eval = evaluate(
             source = media.source,
             webpageUrl = media.webpageUrl,
             isTestFixture = isTestFixture,
+            allowLongForm = allowLongForm,
+            isPodcastOrAudiobook = isPodcastOrAudiobook,
         )
 
         val annotatedFormats = media.formats.map { fmt ->

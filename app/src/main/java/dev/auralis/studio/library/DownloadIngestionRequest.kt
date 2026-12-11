@@ -23,6 +23,8 @@ data class DownloadIngestionRequest(
     val httpHeaders: Map<String, String> = emptyMap(),
     val expectedFormat: String? = null,
     val qualityLabel: String? = null,
+    val allowLongForm: Boolean = false,
+    val isPodcastOrAudiobook: Boolean = false,
 ) {
     val downloadKey: String get() = "$provider:$providerTrackId"
 
@@ -36,6 +38,8 @@ data class DownloadIngestionRequest(
         fun fromOnlineTrack(
             track: OnlineTrack,
             headers: Map<String, String> = emptyMap(),
+            allowLongForm: Boolean = false,
+            isPodcastOrAudiobook: Boolean = false,
         ): DownloadIngestionRequest {
             return DownloadIngestionRequest(
                 provider = track.provider,
@@ -51,6 +55,8 @@ data class DownloadIngestionRequest(
                 httpHeaders = headers,
                 expectedFormat = track.audioFormat,
                 qualityLabel = track.qualityLabel,
+                allowLongForm = allowLongForm,
+                isPodcastOrAudiobook = isPodcastOrAudiobook,
             )
         }
 
@@ -77,6 +83,8 @@ data class DownloadIngestionRequest(
                 httpHeaders = safeHeaders,
                 expectedFormat = formatExtension,
                 qualityLabel = descriptor.qualityPreference.name,
+                allowLongForm = descriptor.allowLongForm,
+                isPodcastOrAudiobook = descriptor.isPodcastOrAudiobook,
             )
         }
     }

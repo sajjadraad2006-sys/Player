@@ -148,4 +148,32 @@ class DownloadIngestionTest {
         assertEquals("opus", formatFromUrl.extension)
         assertEquals("audio/opus", formatFromUrl.mimeType)
     }
+
+    @Test
+    fun longFormFlags_defaultFalse_andPropagateFromResolverDescriptor() {
+        val descriptor = dev.auralis.studio.resolver.api.ResolverDownloadDescriptor(
+            source = "youtube",
+            sourceId = "pod_123",
+            canonicalUrl = "https://www.youtube.com/watch?v=pod_123",
+            title = "10 Hour Audiobook",
+            expectedDurationMs = 36_000_000L,
+            allowLongForm = true,
+            isPodcastOrAudiobook = true,
+        )
+        val req = DownloadIngestionRequest.fromResolverResource(
+            descriptor = descriptor,
+            freshDirectUrl = "https://example.com/audiobook.m4a",
+        )
+        assertTrue(req.allowLongForm)
+        assertTrue(req.isPodcastOrAudiobook)
+
+        val defaultReq = DownloadIngestionRequest(
+            provider = "youtube",
+            providerTrackId = "song_1",
+            downloadUrl = "https://example.com/song.m4a",
+            title = "Normal Song",
+        )
+        assertTrue(!defaultReq.allowLongForm)
+        assertTrue(!defaultReq.isPodcastOrAudiobook)
+    }
 }

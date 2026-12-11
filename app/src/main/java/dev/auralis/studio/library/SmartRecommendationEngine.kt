@@ -26,6 +26,22 @@ class SmartRecommendationEngine(
 ) {
     private val onlineCache = ConcurrentHashMap<String, List<UnifiedTrack>>()
 
+    @Volatile
+    var currentSessionAnchorUri: String? = null
+        private set
+
+    /**
+     * Re-anchors recommendation state to [newAnchorUri] when the user explicitly
+     * starts a new track, preventing stale recommendations from a previous session
+     * from leaking into the new queue.
+     */
+    fun resetSessionAnchor(newAnchorUri: String?, clearCache: Boolean = false) {
+        currentSessionAnchorUri = newAnchorUri?.takeIf { it.isNotBlank() }
+        if (clearCache) {
+            onlineCache.clear()
+        }
+    }
+
     /**
      * Recommends tracks from the local on-device library matching the current track.
      */

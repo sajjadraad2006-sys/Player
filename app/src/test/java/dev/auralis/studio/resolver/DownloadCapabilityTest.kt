@@ -363,4 +363,29 @@ class DownloadCapabilityTest {
         assertNotNull("Selector must select permitted direct format for YouTube", selected)
         assertEquals("140", selected?.formatId)
     }
+
+    @Test
+    fun podcastOrAudiobook_genericUrl_evaluatesToPermitted_whileExplicitDeniedProvidersRemainBlocked() {
+        val podcastEval = DownloadCapabilityEvaluator.evaluate(
+            source = "GenericPodcastFeed",
+            webpageUrl = "https://feeds.example.org/episodes/ep104.mp3",
+            isPodcastOrAudiobook = true,
+        )
+        assertEquals(DownloadCapability.PERMITTED, podcastEval.capability)
+
+        val longFormEval = DownloadCapabilityEvaluator.evaluate(
+            source = "AudiobookArchive",
+            webpageUrl = "https://example.org/audiobook_10h.m4b",
+            allowLongForm = true,
+        )
+        assertEquals(DownloadCapability.PERMITTED, longFormEval.capability)
+
+        val itunesPodcastEval = DownloadCapabilityEvaluator.evaluate(
+            source = "iTunes",
+            webpageUrl = "https://podcasts.apple.com/us/podcast/id123",
+            isPodcastOrAudiobook = true,
+            allowLongForm = true,
+        )
+        assertEquals(DownloadCapability.NOT_PERMITTED, itunesPodcastEval.capability)
+    }
 }

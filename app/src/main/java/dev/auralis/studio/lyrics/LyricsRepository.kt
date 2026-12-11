@@ -40,6 +40,7 @@ class LyricsRepository(
 ) {
     private val negativeCache = context.getSharedPreferences("lyrics_negative_cache", Context.MODE_PRIVATE)
     private val offsetStore = context.getSharedPreferences("lyrics_timing_offsets", Context.MODE_PRIVATE)
+    private val translationCache = LyricsTranslationCache(File(context.filesDir, "lyrics_translations"))
 
     /**
      * Matching-algorithm version. Bump when candidate scoring materially changes so
@@ -63,17 +64,21 @@ class LyricsRepository(
         return "identity:$cleanArtist - $cleanTitle"
     }
 
+    fun translationCacheKey(track: Track): String =
+        if (track.id > 0L) "track:${track.id}"
+        else track.uri.takeIf { it.isNotBlank() } ?: lyricsIdentityKey(track)
+
     /**
      * Resolves lyrics for [track], following the offline-first pipeline.
      * Returns [SyncedLyrics.EMPTY] if nothing is available.
      */
     suspend fun resolve(track: Track, forceRefresh: Boolean = false, translateToArabic: Boolean = false): SyncedLyrics = withContext(Dispatchers.IO) {
         suspend fun postProcess(result: SyncedLyrics): SyncedLyrics {
-            val withOffset = applyStoredOffset(track, result)
-            return if (translateToArabic && withOffset.lines.isNotEmpty()) {
-                translateLyrics(withOffset, "ar")
+            val withKaraoke = applyStoredOffset(track, result).withSynthesizedWordTimings()
+            return if (translateToArabic && withKaraoke.lines.isNotEmpty()) {
+                translateLyrics(withKaraoke, "ar", cacheKey = translationCacheKey(track))
             } else {
-                withOffset
+                withKaraoke
             }
         }
 
@@ -216,12 +221,26 @@ class LyricsRepository(
 
     /**
      * Translates lines of [lyrics] into [targetLang], preserving timestamps and word timings.
+     * When [cacheKey] is provided, checks in-memory + disk JSON cache first for instant (0ms) reload.
      */
-    suspend fun translateLyrics(lyrics: SyncedLyrics, targetLang: String = "ar"): SyncedLyrics = withContext(Dispatchers.IO) {
+    suspend fun translateLyrics(
+        lyrics: SyncedLyrics,
+        targetLang: String = "ar",
+        cacheKey: String? = null,
+    ): SyncedLyrics = withContext(Dispatchers.IO) {
         if (lyrics.lines.isEmpty()) return@withContext lyrics
         if (lyrics.lines.all { !it.translation.isNullOrBlank() }) return@withContext lyrics
 
+        if (!cacheKey.isNullOrBlank()) {
+            translationCache.get(cacheKey, targetLang, lyrics.lines)?.let { cachedLines ->
+                return@withContext lyrics.copy(lines = cachedLines)
+            }
+        }
+
         val translatedLines = LyricsTranslator.translateLines(lyrics.lines, targetLang)
+        if (!cacheKey.isNullOrBlank()) {
+            translationCache.put(cacheKey, targetLang, translatedLines)
+        }
         lyrics.copy(lines = translatedLines)
     }
 
@@ -409,7 +428,7 @@ class LyricsRepository(
         val missKey = track.uri.ifBlank { "${track.title}|${track.artist}|${track.durationMs}" }
         negativeCache.edit().remove(missKey).apply()
         negativeCache.edit().remove(identityKey).apply()
-        applyStoredOffset(track, parseCachedEntity(entity))
+        applyStoredOffset(track, parseCachedEntity(entity)).withSynthesizedWordTimings()
     }
 
     /** Persists playback correction separately from downloaded/embedded source text. */
@@ -436,10 +455,12 @@ class LyricsRepository(
         if (track.uri.isNotBlank() && !track.uri.startsWith("http")) track.uri
         else lyricsIdentityKey(track)
 
-    /** Clears all cache (including manual) — user-initiated reset. */
+    /** Clears all cache (including manual and translations) — user-initiated reset. */
     suspend fun clearAll(track: Track) {
         dao.clearAllLyrics(track.uri)
         dao.clearAllLyrics(lyricsIdentityKey(track))
+        translationCache.clear(translationCacheKey(track))
+        translationCache.clear(lyricsIdentityKey(track))
     }
 
     fun isNetworkAvailable(): Boolean {

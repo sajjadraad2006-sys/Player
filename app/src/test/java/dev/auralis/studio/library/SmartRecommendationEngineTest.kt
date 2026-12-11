@@ -149,4 +149,38 @@ class SmartRecommendationEngineTest {
         assertEquals(1, recommendations.size)
         assertEquals("Next Different Song", recommendations[0].title)
     }
+
+    @Test
+    fun resetSessionAnchor_clearsStaleCacheAndReanchorsToNewTrack() = runBlocking {
+        val songAId = "songA111111"
+        val songBId = "songB222222"
+        val fakeCatalog = FakeYouTubeCatalogProvider(
+            watchNextResults = mapOf(
+                songAId to listOf(
+                    OnlineTrack(provider = "youtube", id = "recA1", title = "Song A Rec", artist = "Artist A")
+                ),
+                songBId to listOf(
+                    OnlineTrack(provider = "youtube", id = "recB1", title = "Song B Rec", artist = "Artist B")
+                ),
+            )
+        )
+        val engine = SmartRecommendationEngine(
+            unifiedSearch = null,
+            networkMonitor = null,
+            youtubeCatalog = fakeCatalog,
+        )
+
+        val songA = Track(id = 1L, uri = "https://www.youtube.com/watch?v=$songAId", title = "Song A", artist = "Artist A")
+        val songB = Track(id = 2L, uri = "https://www.youtube.com/watch?v=$songBId", title = "Song B", artist = "Artist B")
+
+        engine.resetSessionAnchor(songA.uri)
+        val recsA = engine.getOnlineRecommendations(songA, limit = 5)
+        assertEquals(listOf("Song A Rec"), recsA.map { it.title })
+
+        // Switch to Song B: anchor updates and Song A's recommendations are never returned for Song B
+        engine.resetSessionAnchor(songB.uri)
+        assertEquals(songB.uri, engine.currentSessionAnchorUri)
+        val recsB = engine.getOnlineRecommendations(songB, limit = 5)
+        assertEquals(listOf("Song B Rec"), recsB.map { it.title })
+    }
 }

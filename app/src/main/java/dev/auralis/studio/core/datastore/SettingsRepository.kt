@@ -103,6 +103,9 @@ class SettingsRepository(private val context: Context) : ExperiencePreferenceSto
         val youtubeLyricsTranslation = booleanPreferencesKey("youtube_lyrics_translation")
         val selectedExperience = stringPreferencesKey("selected_experience")
         val experienceUiPrefs = stringPreferencesKey("experience_ui_prefs_json")
+        val playbackSessionAnchor = stringPreferencesKey("playback_session_anchor")
+        val autoSavePodcastTranscripts = booleanPreferencesKey("auto_save_podcast_transcripts")
+        val podcastPlaybackMode = stringPreferencesKey("podcast_playback_mode")
     }
 
     val appShellPreferences: Flow<AppShellPreferences> = context.settingsDataStore.data.map { preferences ->
@@ -427,6 +430,48 @@ class SettingsRepository(private val context: Context) : ExperiencePreferenceSto
             preferences[Keys.queueUris] = uris.joinToString("\n")
             preferences[Keys.queueIndex] = index.toLong()
             preferences[Keys.queuePosition] = positionMs.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun clearQueue() {
+        context.settingsDataStore.edit { preferences ->
+            preferences.remove(Keys.queueUris)
+            preferences[Keys.queueIndex] = 0L
+            preferences[Keys.queuePosition] = 0L
+        }
+    }
+
+    val playbackSessionAnchor: Flow<String?> = context.settingsDataStore.data.map { preferences ->
+        preferences[Keys.playbackSessionAnchor]?.takeIf(String::isNotBlank)
+    }
+
+    suspend fun setPlaybackSessionAnchor(anchorUri: String?) {
+        context.settingsDataStore.edit { preferences ->
+            if (anchorUri.isNullOrBlank()) {
+                preferences.remove(Keys.playbackSessionAnchor)
+            } else {
+                preferences[Keys.playbackSessionAnchor] = anchorUri
+            }
+        }
+    }
+
+    val autoSavePodcastTranscripts: Flow<Boolean> = context.settingsDataStore.data.map { preferences ->
+        preferences[Keys.autoSavePodcastTranscripts] ?: false
+    }
+
+    suspend fun setAutoSavePodcastTranscripts(enabled: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[Keys.autoSavePodcastTranscripts] = enabled
+        }
+    }
+
+    val podcastPlaybackMode: Flow<String> = context.settingsDataStore.data.map { preferences ->
+        preferences[Keys.podcastPlaybackMode] ?: "AUDIO_ONLY"
+    }
+
+    suspend fun setPodcastPlaybackMode(mode: String) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[Keys.podcastPlaybackMode] = mode
         }
     }
 

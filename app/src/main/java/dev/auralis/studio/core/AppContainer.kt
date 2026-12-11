@@ -51,6 +51,19 @@ class AppContainer(context: Context) {
         localDiscovery = localDiscovery,
         debugLogging = BuildConfig.DEBUG,
     )
+    val smartRecommendationEngine = dev.auralis.studio.library.SmartRecommendationEngine(
+        unifiedSearch = unifiedSearch,
+        networkMonitor = networkMonitor,
+        youtubeCatalog = youtubeProvider,
+    )
+    val podcastRepository = dev.auralis.studio.library.PodcastAndAudiobookRepository(
+        context = context,
+        youtubeCatalog = youtubeProvider,
+    )
+    val discoveryEngine = dev.auralis.studio.library.SpotifyStyleDiscoveryEngine(
+        recommendationEngine = smartRecommendationEngine,
+        youtubeCatalog = youtubeProvider,
+    )
     val downloadManager = dev.auralis.studio.library.DownloadIngestionManager(
         context,
         database.downloadsDao(),

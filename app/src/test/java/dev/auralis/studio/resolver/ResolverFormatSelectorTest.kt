@@ -164,4 +164,67 @@ class ResolverFormatSelectorTest {
         val selected = ResolverFormatSelector.selectBestAudioFormat(formats)
         assertNull("Non-permitted or non-direct formats must be rejected", selected)
     }
+
+    @Test
+    fun selectBestDescriptor_fallsBackToMuxedDirectWhenAudioOnlyAbsent() {
+        val descriptors = listOf(
+            ResolvedFormatDescriptor(
+                formatId = "137_video_only",
+                mediaKind = MediaKind.VIDEO_ONLY,
+                extension = "mp4",
+                bitrateKbps = 2000.0,
+                resolutionMode = ResolutionMode.DIRECT_RESOURCE,
+                drmState = DrmState.NONE,
+                downloadCapability = DownloadCapability.PERMITTED,
+            ),
+            ResolvedFormatDescriptor(
+                formatId = "18_muxed",
+                mediaKind = MediaKind.MUXED_AUDIO_VIDEO,
+                extension = "mp4",
+                bitrateKbps = 350.0,
+                resolutionMode = ResolutionMode.DIRECT_RESOURCE,
+                drmState = DrmState.NONE,
+                downloadCapability = DownloadCapability.PERMITTED,
+            ),
+        )
+
+        val selected = ResolverFormatSelector.selectBestDescriptor(
+            formats = descriptors,
+            preference = AudioQualityPreference.BEST,
+            requirePermittedDownload = true,
+        )
+        assertNotNull("Muxed direct format must be selected when AUDIO_ONLY is absent", selected)
+        assertEquals("18_muxed", selected?.formatId)
+    }
+
+    @Test
+    fun selectBestDescriptor_allowsSegmentedFallbackForStreamingWhenDirectAbsent() {
+        val descriptors = listOf(
+            ResolvedFormatDescriptor(
+                formatId = "hls_audio_128",
+                mediaKind = MediaKind.AUDIO_ONLY,
+                extension = "m4a",
+                protocol = "m3u8_native",
+                bitrateKbps = 128.0,
+                resolutionMode = ResolutionMode.SEGMENTED_RESOURCE,
+                blockReason = dev.auralis.studio.resolver.api.DeliveryBlockReason.SEGMENTED_STREAM,
+                drmState = DrmState.NONE,
+                downloadCapability = DownloadCapability.STREAM_ONLY,
+            ),
+        )
+
+        val rejectedForDownload = ResolverFormatSelector.selectBestDescriptor(
+            formats = descriptors,
+            requirePermittedDownload = true,
+        )
+        assertNull("Segmented format must still be rejected for direct download", rejectedForDownload)
+
+        val selectedForStreaming = ResolverFormatSelector.selectBestDescriptor(
+            formats = descriptors,
+            requirePermittedDownload = false,
+            allowSegmentedFallback = true,
+        )
+        assertNotNull("Segmented HLS format must be selected for streaming when direct is absent", selectedForStreaming)
+        assertEquals("hls_audio_128", selectedForStreaming?.formatId)
+    }
 }

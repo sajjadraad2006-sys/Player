@@ -522,4 +522,33 @@ class VoiceNoteFilterTest {
         )
         assertFalse("Mono track with valid album must NOT be filtered", filtered)
     }
+
+    @Test
+    fun longFormPodcastOrAudiobook_bypassesVoiceNoteFilter() {
+        val podcastFiltered = VoiceNoteFilter.isVoiceNote(
+            path = "/storage/emulated/0/Recordings/2024-01-01 12-00-00.m4a",
+            displayName = "2024-01-01 12-00-00.m4a",
+            title = "Episode 42 - Deep Dive",
+            artist = null,
+            album = null,
+            durationMs = 3_600_000L, // 1 hour
+            mimeType = "audio/mp4",
+            channelCount = 1,
+            isPodcastOrAudiobook = true,
+        )
+        assertFalse("Podcasts must bypass voice note filter", podcastFiltered)
+
+        val audiobookFiltered = VoiceNoteFilter.isVoiceNote(
+            path = "/storage/emulated/0/Download/rec_001.mp3",
+            displayName = "rec_001.mp3",
+            title = "Chapter 1",
+            artist = null,
+            album = null,
+            durationMs = 36_000_000L, // 10 hours
+            mimeType = "audio/mpeg",
+            channelCount = 1,
+            allowLongForm = true,
+        )
+        assertFalse("Long-form audiobooks must bypass voice note filter", audiobookFiltered)
+    }
 }

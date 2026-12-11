@@ -51,10 +51,10 @@ private const val TAG = "YouTubeCaptions"
  * 3. Video description lyrics extraction for songs without closed captions.
  * 4. Automatic Arabic translation via timedtext tlang=ar and Google Translator fallback.
  */
-class YouTubeCaptionsClient {
+class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
-    private val client = HttpClient(OkHttp) {
+    private val client = httpClient ?: HttpClient(OkHttp) {
         install(ContentNegotiation) {
             json(json)
         }
@@ -79,6 +79,108 @@ class YouTubeCaptionsClient {
     )
 
     /**
+     * Fetches the full transcript/captions for a YouTube [videoId] with timestamps/cues.
+     * Translation is strictly opt-in ([targetLang] defaults to null).
+     * Suitable for Podcast/Audiobook transcript download and offline persistence.
+     */
+    suspend fun fetchTranscript(
+        videoId: String,
+        preferArabic: Boolean = false,
+        targetLang: String? = null,
+    ): CaptionsResult? = withContext(Dispatchers.IO) {
+        val cleanId = videoId.trim()
+        if (cleanId.isBlank()) return@withContext null
+
+        try {
+            // 1. Try timed caption tracks (VISIONOS, ANDROID_VR, WEB)
+            val trackInfo = fetchCaptionTrackInfo(cleanId, preferArabic = preferArabic)
+            if (trackInfo != null && trackInfo.baseUrl.isNotBlank()) {
+                val originalLines = fetchAndParseCaptions(trackInfo.baseUrl)
+                if (originalLines.isNotEmpty()) {
+                    val shouldTranslate = !targetLang.isNullOrBlank() &&
+                        !trackInfo.lang.startsWith(targetLang, ignoreCase = true)
+                    val finalLines = if (shouldTranslate) {
+                        translateCaptionLines(originalLines, trackInfo.baseUrl, targetLang!!)
+                    } else {
+                        originalLines
+                    }
+                    val lrc = toLrc(finalLines)
+                    val plain = finalLines.joinToString("\n") { it.text }
+                    val syncedLyrics = SyncedLyrics(
+                        lines = finalLines,
+                        synced = true,
+                        source = LyricsSource.YOUTUBE_CAPTIONS,
+                    )
+                    return@withContext CaptionsResult(syncedLyrics, lrc, plain, cleanId)
+                }
+            }
+
+            // 2. Fallback: Extract lyrics/transcript from video description
+            val descResult = fetchLyricsFromDescription(cleanId)
+            if (descResult != null && descResult.lines.isNotEmpty()) {
+                val isTargetAr = targetLang.equals("ar", ignoreCase = true)
+                val alreadyAr = isTargetAr && LyricsMetadataNormalizer.isArabic(descResult.lines.first().text)
+                val finalLines = if (!targetLang.isNullOrBlank() && !alreadyAr) {
+                    LyricsTranslator.translateLines(descResult.lines, targetLang)
+                } else {
+                    descResult.lines
+                }
+                val lrc = if (descResult.synced) toLrc(finalLines) else ""
+                val plain = finalLines.joinToString("\n") { it.text }
+                val syncedLyrics = SyncedLyrics(
+                    lines = finalLines,
+                    synced = descResult.synced,
+                    source = LyricsSource.YOUTUBE_CAPTIONS,
+                )
+                return@withContext CaptionsResult(syncedLyrics, lrc, plain, cleanId)
+            }
+            null
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (e: Exception) {
+            Log.w(TAG, "YouTube transcript fetch failed for $cleanId: ${e.message}")
+            null
+        }
+    }
+
+    private suspend fun translateCaptionLines(
+        originalLines: List<LyricsLine>,
+        baseUrl: String,
+        targetLang: String,
+    ): List<LyricsLine> {
+        return try {
+            val translatedUrl = if (baseUrl.contains("tlang=")) {
+                baseUrl
+            } else {
+                val sep = if (baseUrl.contains("?")) "&" else "?"
+                "${baseUrl}${sep}tlang=$targetLang"
+            }
+            val transLines = fetchAndParseCaptions(translatedUrl)
+            if (transLines.isNotEmpty()) {
+                val matched = originalLines.mapIndexed { idx, orig ->
+                    val match = transLines.firstOrNull { abs(it.timeMs - orig.timeMs) < 1200L }
+                        ?: transLines.getOrNull(idx)
+                    if (match != null && match.text.isNotBlank() && match.text != orig.text) {
+                        orig.copy(translation = match.text)
+                    } else {
+                        orig
+                    }
+                }
+                if (matched.any { it.translation.isNullOrBlank() }) {
+                    LyricsTranslator.translateLines(matched, targetLang)
+                } else {
+                    matched
+                }
+            } else {
+                LyricsTranslator.translateLines(originalLines, targetLang)
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to fetch translated captions: ${e.message}")
+            LyricsTranslator.translateLines(originalLines, targetLang)
+        }
+    }
+
+    /**
      * Resolves synced lyrics from YouTube captions or video description for the given track.
      * Translation is strictly opt-in ([translateToArabic] defaults to false).
      */
@@ -88,78 +190,11 @@ class YouTubeCaptionsClient {
             if (candidateVideoIds.isEmpty()) return@withContext null
             val preferArabic = LyricsMetadataNormalizer.isArabic(track.title) ||
                 LyricsMetadataNormalizer.isArabic(track.artist)
+            val targetLang = if (translateToArabic) "ar" else null
 
             for (videoId in candidateVideoIds) {
-                // 1. Try timed caption tracks (VISIONOS, ANDROID_VR, WEB)
-                val trackInfo = fetchCaptionTrackInfo(videoId, preferArabic = preferArabic)
-                if (trackInfo != null && trackInfo.baseUrl.isNotBlank()) {
-                    val originalLines = fetchAndParseCaptions(trackInfo.baseUrl)
-                    if (originalLines.isNotEmpty()) {
-                        val finalLines = if (translateToArabic && !trackInfo.isArabic) {
-                            try {
-                                val translatedUrl = if (trackInfo.baseUrl.contains("tlang=")) {
-                                    trackInfo.baseUrl
-                                } else {
-                                    val sep = if (trackInfo.baseUrl.contains("?")) "&" else "?"
-                                    "${trackInfo.baseUrl}${sep}tlang=ar"
-                                }
-                                val transLines = fetchAndParseCaptions(translatedUrl)
-                                if (transLines.isNotEmpty()) {
-                                    val matched = originalLines.mapIndexed { idx, orig ->
-                                        val match = transLines.firstOrNull { abs(it.timeMs - orig.timeMs) < 1200L }
-                                            ?: transLines.getOrNull(idx)
-                                        if (match != null && match.text.isNotBlank() && match.text != orig.text) {
-                                            orig.copy(translation = match.text)
-                                        } else {
-                                            orig
-                                        }
-                                    }
-                                    if (matched.any { it.translation.isNullOrBlank() }) {
-                                        LyricsTranslator.translateLines(matched, "ar")
-                                    } else {
-                                        matched
-                                    }
-                                } else {
-                                    LyricsTranslator.translateLines(originalLines, "ar")
-                                }
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Failed to fetch translated captions: ${e.message}")
-                                LyricsTranslator.translateLines(originalLines, "ar")
-                            }
-                        } else {
-                            originalLines
-                        }
-
-                        val lrc = toLrc(finalLines)
-                        val plain = finalLines.joinToString("\n") { it.text }
-                        val syncedLyrics = SyncedLyrics(
-                            lines = finalLines,
-                            synced = true,
-                            source = LyricsSource.YOUTUBE_CAPTIONS,
-                        )
-                        return@withContext CaptionsResult(syncedLyrics, lrc, plain, videoId)
-                    }
-                }
-
-                // 2. Fallback: Extract lyrics from video description (Official Music Videos)
-                val descResult = fetchLyricsFromDescription(videoId)
-                if (descResult != null && descResult.lines.isNotEmpty()) {
-                    val isAr = LyricsMetadataNormalizer.isArabic(descResult.lines.first().text)
-                    val finalLines = if (translateToArabic && !isAr) {
-                        LyricsTranslator.translateLines(descResult.lines, "ar")
-                    } else {
-                        descResult.lines
-                    }
-                    // Never invent fake timestamps for plain description lyrics.
-                    val lrc = if (descResult.synced) toLrc(finalLines) else ""
-                    val plain = finalLines.joinToString("\n") { it.text }
-                    val syncedLyrics = SyncedLyrics(
-                        lines = finalLines,
-                        synced = descResult.synced,
-                        source = LyricsSource.YOUTUBE_CAPTIONS,
-                    )
-                    return@withContext CaptionsResult(syncedLyrics, lrc, plain, videoId)
-                }
+                val result = fetchTranscript(videoId, preferArabic = preferArabic, targetLang = targetLang)
+                if (result != null) return@withContext result
             }
             null
         } catch (ce: CancellationException) {
@@ -616,17 +651,51 @@ class YouTubeCaptionsClient {
 
     internal fun parseVttCaptions(vttText: String): List<LyricsLine> {
         val cueTimeRe = Regex("""^(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})\s+-->\s+.*$""")
+        val inlineWordRe = Regex("""<(?:(\d+):)?(\d{2}):(\d{2})[.,](\d{3})>""")
         val lines = mutableListOf<LyricsLine>()
         var currentTimeMs = -1L
         val currentText = StringBuilder()
 
+        fun parseInlineWords(rawCue: String, cueStartMs: Long): List<LyricsWord>? {
+            val matches = inlineWordRe.findAll(rawCue).toList()
+            if (matches.isEmpty()) return null
+            val rawWords = mutableListOf<LyricsWord>()
+
+            val leading = cleanCaptionLine(decodeXmlEntities(rawCue.substring(0, matches.first().range.first).replace(Regex("<[^>]+>"), "")))
+            if (leading.isNotBlank()) {
+                rawWords.add(LyricsWord(startTimeMs = cueStartMs, endTimeMs = -1L, text = "$leading "))
+            }
+
+            for (i in matches.indices) {
+                val m = matches[i]
+                val h = m.groupValues[1].toLongOrNull() ?: 0L
+                val min = m.groupValues[2].toLongOrNull() ?: 0L
+                val s = m.groupValues[3].toLongOrNull() ?: 0L
+                val ms = m.groupValues[4].toLongOrNull() ?: 0L
+                val wordStartMs = ((h * 3600L + min * 60L + s) * 1000L) + ms
+
+                val segEnd = if (i + 1 < matches.size) matches[i + 1].range.first else rawCue.length
+                val segRaw = rawCue.substring(m.range.last + 1, segEnd)
+                val segClean = cleanCaptionLine(decodeXmlEntities(segRaw.replace(Regex("<[^>]+>"), "")))
+                if (segClean.isNotBlank()) {
+                    rawWords.add(LyricsWord(startTimeMs = wordStartMs, endTimeMs = -1L, text = "$segClean "))
+                }
+            }
+
+            return if (rawWords.size >= 2) {
+                rawWords.mapIndexed { idx, w -> if (idx == rawWords.lastIndex) w.copy(text = w.text.trimEnd()) else w }
+            } else null
+        }
+
         fun flushCue() {
             if (currentTimeMs >= 0L) {
-                val cleaned = cleanCaptionLine(decodeXmlEntities(currentText.toString().replace(Regex("<[^>]+>"), "")))
+                val rawCue = currentText.toString()
+                val cleaned = cleanCaptionLine(decodeXmlEntities(rawCue.replace(Regex("<[^>]+>"), "")))
                 if (cleaned.isNotBlank()) {
                     val prev = lines.lastOrNull()
                     if (prev == null || prev.text != cleaned) {
-                        lines.add(LyricsLine(timeMs = currentTimeMs, text = cleaned))
+                        val words = parseInlineWords(rawCue, currentTimeMs)
+                        lines.add(LyricsLine(timeMs = currentTimeMs, text = cleaned, words = words))
                     }
                 }
             }

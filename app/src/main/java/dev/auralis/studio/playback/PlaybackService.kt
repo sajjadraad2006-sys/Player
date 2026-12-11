@@ -171,11 +171,17 @@ class PlaybackService : MediaLibraryService() {
     private suspend fun restoreQueue() {
         if (player.mediaItemCount > 0) return
         val snapshot = container.settings.queueSnapshot.first()
+        val anchor = container.settings.playbackSessionAnchor.first()
         val items = snapshot.uris.mapNotNull(container.library::track).map { it.toMediaItem() }
-        if (items.isNotEmpty()) {
-            player.setMediaItems(items, snapshot.index.coerceIn(items.indices), snapshot.positionMs)
-            player.prepare()
+        if (items.isEmpty()) return
+        val targetIndex = snapshot.index.coerceIn(items.indices)
+        // Never resurrect a stale local queue from Song A if the user explicitly anchored
+        // a different session (e.g., an online track Song B).
+        if (!anchor.isNullOrBlank() && items.none { it.mediaId == anchor }) {
+            return
         }
+        player.setMediaItems(items, targetIndex, snapshot.positionMs)
+        player.prepare()
     }
 
     private inner class LibraryCallback : MediaLibrarySession.Callback {

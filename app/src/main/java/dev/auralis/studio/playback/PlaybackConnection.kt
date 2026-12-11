@@ -83,13 +83,20 @@ class PlaybackConnection(
     fun hasNextMediaItem(): Boolean = controller?.hasNextMediaItem() == true
     fun hasPreviousMediaItem(): Boolean = controller?.hasPreviousMediaItem() == true
 
-    fun play(track: Track, queue: List<Track>) {
+    var onExplicitSessionStart: ((anchorUri: String) -> Unit)? = null
+    var onExplicitPlayNext: ((uris: List<String>) -> Unit)? = null
+
+    fun play(track: Track, queue: List<Track>, notifySessionReset: Boolean = true) {
+        if (notifySessionReset) {
+            onExplicitSessionStart?.invoke(track.uri)
+        }
         val player = controller ?: return
         val items = queue.map { it.toMediaItem() }
         val index = queue.indexOfFirst { it.uri == track.uri }.coerceAtLeast(0)
         player.setMediaItems(items, index, 0L)
         player.prepare()
         player.play()
+        publish(player)
     }
 
     fun playPause() {
@@ -102,35 +109,66 @@ class PlaybackConnection(
     fun playQueueIndex(index: Int) = controller?.seekToDefaultPosition(index) ?: Unit
 
     fun playNext(track: Track) {
+        onExplicitPlayNext?.invoke(listOf(track.uri))
         val player = controller ?: return
-        val index = (player.currentMediaItemIndex + 1).coerceAtMost(player.mediaItemCount)
-        player.addMediaItem(index, track.toMediaItem())
+        val item = track.toMediaItem()
+        if (player.mediaItemCount == 0) {
+            player.setMediaItems(listOf(item), 0, 0L)
+            player.prepare()
+        } else {
+            val index = PlaybackQueueCoordinator.computePlayNextInsertIndex(
+                currentIndex = player.currentMediaItemIndex,
+                queueSize = player.mediaItemCount,
+            )
+            player.addMediaItem(index, item)
+        }
+        publish(player)
     }
 
     fun playNext(tracks: List<Track>) {
-        val player = controller ?: return
         if (tracks.isEmpty()) return
-        val index = (player.currentMediaItemIndex + 1).coerceAtMost(player.mediaItemCount)
-        player.addMediaItems(index, tracks.map { it.toMediaItem() })
+        onExplicitPlayNext?.invoke(tracks.map { it.uri })
+        val player = controller ?: return
+        val items = tracks.map { it.toMediaItem() }
+        if (player.mediaItemCount == 0) {
+            player.setMediaItems(items, 0, 0L)
+            player.prepare()
+        } else {
+            val index = PlaybackQueueCoordinator.computePlayNextInsertIndex(
+                currentIndex = player.currentMediaItemIndex,
+                queueSize = player.mediaItemCount,
+            )
+            player.addMediaItems(index, items)
+        }
+        publish(player)
     }
 
     fun moveMediaItem(fromIndex: Int, toIndex: Int) {
         val player = controller ?: return
         if (fromIndex in 0 until player.mediaItemCount && toIndex in 0 until player.mediaItemCount && fromIndex != toIndex) {
             player.moveMediaItem(fromIndex, toIndex)
+            publish(player)
         }
     }
 
     fun addToQueue(track: Track) {
-        controller?.addMediaItem(track.toMediaItem())
+        val player = controller ?: return
+        player.addMediaItem(track.toMediaItem())
+        publish(player)
     }
 
     fun removeQueueItem(index: Int) {
-        controller?.takeIf { index in 0 until it.mediaItemCount }?.removeMediaItem(index)
+        val player = controller ?: return
+        if (index in 0 until player.mediaItemCount) {
+            player.removeMediaItem(index)
+            publish(player)
+        }
     }
 
     fun clearQueue() {
-        controller?.clearMediaItems()
+        val player = controller ?: return
+        player.clearMediaItems()
+        publish(player)
     }
 
     fun toggleShuffle() {

@@ -377,11 +377,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    val recommendationEngine = dev.auralis.studio.library.SmartRecommendationEngine(
-        unifiedSearch = container.unifiedSearch,
-        networkMonitor = container.networkMonitor,
-        youtubeCatalog = container.youtubeProvider,
-    )
+    val recommendationEngine = container.smartRecommendationEngine
+    val podcastRepository = container.podcastRepository
+    val discoveryEngine = container.discoveryEngine
+    val queueCoordinator = dev.auralis.studio.playback.PlaybackQueueCoordinator()
     private val _offlineRecommendations = MutableStateFlow<List<Track>>(emptyList())
     val offlineRecommendations: StateFlow<List<Track>> = _offlineRecommendations.asStateFlow()
     private val _onlineRecommendations = MutableStateFlow<List<UnifiedTrack>>(emptyList())
@@ -428,6 +427,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var recommendationJob: Job? = null
     private var onlineRecommendationJob: Job? = null
     private var playOnlineJob: Job? = null
+    private var autoplayFetchJob: Job? = null
+    private var prefetchNextJob: Job? = null
+    private var playNextOnlineJob: Job? = null
+
+    // ── Workstream 4: Podcasts, Video Podcasts, Lectures & Audiobooks ───────
+    private val _selectedPodcastCategory = MutableStateFlow(dev.auralis.studio.library.PodcastCategory.TECHNOLOGY)
+    val selectedPodcastCategory: StateFlow<dev.auralis.studio.library.PodcastCategory> = _selectedPodcastCategory.asStateFlow()
+
+    private val _podcastEpisodes = MutableStateFlow<List<dev.auralis.studio.library.PodcastEpisode>>(emptyList())
+    val podcastEpisodes: StateFlow<List<dev.auralis.studio.library.PodcastEpisode>> = _podcastEpisodes.asStateFlow()
+
+    private val _isLoadingPodcasts = MutableStateFlow(false)
+    val isLoadingPodcasts: StateFlow<Boolean> = _isLoadingPodcasts.asStateFlow()
+
+    private val _podcastSearchQuery = MutableStateFlow("")
+    val podcastSearchQuery: StateFlow<String> = _podcastSearchQuery.asStateFlow()
+
+    private val _activePodcastEpisode = MutableStateFlow<dev.auralis.studio.library.PodcastEpisode?>(null)
+    val activePodcastEpisode: StateFlow<dev.auralis.studio.library.PodcastEpisode?> = _activePodcastEpisode.asStateFlow()
+
+    private val _podcastPlaybackMode = MutableStateFlow(dev.auralis.studio.library.PodcastPlaybackMode.AUDIO_ONLY)
+    val podcastPlaybackMode: StateFlow<dev.auralis.studio.library.PodcastPlaybackMode> = _podcastPlaybackMode.asStateFlow()
+
+    private val _podcastVideoStreamUrl = MutableStateFlow<String?>(null)
+    val podcastVideoStreamUrl: StateFlow<String?> = _podcastVideoStreamUrl.asStateFlow()
+
+    private val _activeEpisodeTranscript = MutableStateFlow<dev.auralis.studio.library.OfflineEpisodeTranscript?>(null)
+    val activeEpisodeTranscript: StateFlow<dev.auralis.studio.library.OfflineEpisodeTranscript?> = _activeEpisodeTranscript.asStateFlow()
+
+    private val _isDownloadingTranscript = MutableStateFlow(false)
+    val isDownloadingTranscript: StateFlow<Boolean> = _isDownloadingTranscript.asStateFlow()
+
+    private val _autoSavePodcastTranscripts = MutableStateFlow(false)
+    val autoSavePodcastTranscripts: StateFlow<Boolean> = _autoSavePodcastTranscripts.asStateFlow()
+
+    private val _podcastResumePositions = MutableStateFlow<Map<String, dev.auralis.studio.library.EpisodePlaybackState>>(emptyMap())
+    val podcastResumePositions: StateFlow<Map<String, dev.auralis.studio.library.EpisodePlaybackState>> = _podcastResumePositions.asStateFlow()
+
+    // ── Workstream 5: Spotify-Style Discovery & Smart Mixes ─────────────────
+    private val _discoveryFeed = MutableStateFlow(dev.auralis.studio.library.DiscoveryFeed())
+    val discoveryFeed: StateFlow<dev.auralis.studio.library.DiscoveryFeed> = _discoveryFeed.asStateFlow()
+
+    private val _isLoadingDiscovery = MutableStateFlow(false)
+    val isLoadingDiscovery: StateFlow<Boolean> = _isLoadingDiscovery.asStateFlow()
+
+    private val _activeSmartRadioMix = MutableStateFlow<dev.auralis.studio.library.DiscoveryMix?>(null)
+    val activeSmartRadioMix: StateFlow<dev.auralis.studio.library.DiscoveryMix?> = _activeSmartRadioMix.asStateFlow()
 
     val currentPlayingTrack: StateFlow<Track?> = combine(
         playbackState.map { it.currentMediaItem }.distinctUntilChanged(),
@@ -595,6 +641,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
+        playback.onExplicitSessionStart = { anchorUri ->
+            resetPlaybackSessionAnchor(anchorUri = anchorUri, clearAutoplayQueue = true, persistAnchor = true)
+        }
+        playback.onExplicitPlayNext = { uris ->
+            prefetchNextJob?.cancel()
+            prefetchNextJob = null
+            isResolvingNextTrack = false
+            queueCoordinator.registerExplicitPlayNext(uris)
+        }
+        viewModelScope.launch {
+            container.settings.autoSavePodcastTranscripts.collect { enabled ->
+                _autoSavePodcastTranscripts.value = enabled
+            }
+        }
+        viewModelScope.launch {
+            container.settings.podcastPlaybackMode.collect { modeStr ->
+                _podcastPlaybackMode.value = runCatching {
+                    dev.auralis.studio.library.PodcastPlaybackMode.valueOf(modeStr)
+                }.getOrDefault(dev.auralis.studio.library.PodcastPlaybackMode.AUDIO_ONLY)
+            }
+        }
+        viewModelScope.launch {
+            _podcastResumePositions.value = podcastRepository.getAllResumePositions()
+        }
         viewModelScope.launch {
             container.settings.youtubeApiKey.collect { key ->
                 container.youtubeProvider.updateApiKey(key)
@@ -903,9 +973,50 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun playOnlineTrack(unifiedTrack: CanonicalRecording) {
+    private fun resetPlaybackSessionAnchor(
+        anchorUri: String?,
+        clearAutoplayQueue: Boolean = true,
+        persistAnchor: Boolean = true,
+    ) {
+        autoplayFetchJob?.cancel()
+        autoplayFetchJob = null
+        prefetchNextJob?.cancel()
+        prefetchNextJob = null
+        isResolvingNextTrack = false
+        lastResolvedTrackIdentity = null
+        queueCoordinator.startNewSession(anchorUri = anchorUri, clearUpNext = clearAutoplayQueue)
+        recommendationEngine.resetSessionAnchor(anchorUri)
+        if (clearAutoplayQueue) {
+            _onlineUpNextQueue.value = emptyList()
+        }
+        if (persistAnchor) {
+            viewModelScope.launch(Dispatchers.IO) {
+                container.settings.setPlaybackSessionAnchor(anchorUri)
+                if (clearAutoplayQueue && !anchorUri.isNullOrBlank() && !anchorUri.startsWith("content://")) {
+                    container.settings.clearQueue()
+                }
+            }
+        }
+    }
+
+    fun playTrack(track: Track, queue: List<Track> = listOf(track)) {
         clearActivePlaylistSession()
         playOnlineJob?.cancel()
+        currentPlayingOnlineTrack.value = null
+        playback.play(track, queue.ifEmpty { listOf(track) }, notifySessionReset = true)
+    }
+
+    fun playOnlineTrack(unifiedTrack: CanonicalRecording, clearPlaylistSession: Boolean = true) {
+        if (clearPlaylistSession) {
+            clearActivePlaylistSession()
+        }
+        playOnlineJob?.cancel()
+        resetPlaybackSessionAnchor(
+            anchorUri = unifiedTrack.recordingIdentity,
+            clearAutoplayQueue = clearPlaylistSession,
+            persistAnchor = true,
+        )
+        val capturedSessionGen = queueCoordinator.sessionGeneration
         playOnlineJob = viewModelScope.launch {
             // Check completed download in local database first
             val derivedId = DownloadIngestionRequest.deriveRecordingIdentity(unifiedTrack.artist, unifiedTrack.title)
@@ -916,8 +1027,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ?.trackUri
             }
 
+            if (queueCoordinator.sessionGeneration != capturedSessionGen) return@launch
+
             if (downloadedUri != null) {
                 val isReadable = withContext(Dispatchers.IO) { isUriReadable(downloadedUri) }
+                if (queueCoordinator.sessionGeneration != capturedSessionGen) return@launch
                 if (isReadable) {
                     val localTrack = container.library.track(downloadedUri)?.let {
                         if (it.customArtworkUri.isNullOrBlank() && unifiedTrack.artworkUrl.isNotBlank()) {
@@ -933,7 +1047,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         customArtworkUri = unifiedTrack.artworkUrl.takeIf { it.isNotBlank() },
                     )
                     currentPlayingOnlineTrack.value = null
-                    playback.play(localTrack, listOf(localTrack))
+                    playback.play(localTrack, listOf(localTrack), notifySessionReset = false)
+                    if (_autoplayEnabled.value && _onlineUpNextQueue.value.isEmpty() && _activePlaylistSession.value == null) {
+                        fetchAndPopulateAutoplayQueue(localTrack, unifiedTrack)
+                    } else {
+                        triggerPreFetchNextTrack()
+                    }
                     return@launch
                 }
             }
@@ -945,11 +1064,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 resolveOnlineTrackStream(unifiedTrack)
             }
 
+            if (queueCoordinator.sessionGeneration != capturedSessionGen) return@launch
+
             if (trackToPlay != null) {
                 currentPlayingOnlineTrack.value?.let { playedOnlineHistory.addLast(it) }
                 resolvedOnlineTracks[trackToPlay.uri] = trackToPlay
                 currentPlayingOnlineTrack.value = trackToPlay
-                playback.play(trackToPlay, listOf(trackToPlay))
+                playback.play(trackToPlay, listOf(trackToPlay), notifySessionReset = false)
 
                 // Record identity as played
                 playedOnlineIdentities.add(unifiedTrack.recordingIdentity)
@@ -1033,14 +1154,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun fetchAndPopulateAutoplayQueue(anchorTrack: Track, anchorRecording: CanonicalRecording) {
-        viewModelScope.launch {
+        autoplayFetchJob?.cancel()
+        val capturedSessionGen = queueCoordinator.sessionGeneration
+        autoplayFetchJob = viewModelScope.launch {
             val nextRecs = recommendationEngine.getOnlineRecommendations(anchorTrack, limit = 15)
+            if (queueCoordinator.sessionGeneration != capturedSessionGen) return@launch
             val filtered = nextRecs.filter { rec ->
                 rec.recordingIdentity !in playedOnlineIdentities &&
                     rec.sources.none { it.providerTrackId in playedOnlineIdentities }
             }
             if (filtered.isNotEmpty()) {
-                _onlineUpNextQueue.value = filtered
+                queueCoordinator.setUpNextQueue(filtered)
+                _onlineUpNextQueue.value = queueCoordinator.upNextQueue
                 triggerPreFetchNextTrack()
             }
         }
@@ -1049,6 +1174,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun triggerPreFetchNextTrack() {
         if (!_autoplayEnabled.value && _activePlaylistSession.value == null) return
         if (isResolvingNextTrack) return
+
+        val player = playback.controllerInstance
+        if (player != null) {
+            val remainingInTimeline = player.mediaItemCount - (player.currentMediaItemIndex + 1)
+            if (remainingInTimeline > 0) return
+        }
 
         val session = _activePlaylistSession.value
         val nextItem = if (session != null) {
@@ -1062,24 +1193,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         if (nextItem.recordingIdentity == lastResolvedTrackIdentity) return
 
-        viewModelScope.launch {
+        val capturedSessionGen = queueCoordinator.sessionGeneration
+        val capturedPlayNextGen = queueCoordinator.playNextGeneration
+        prefetchNextJob?.cancel()
+        prefetchNextJob = viewModelScope.launch {
             isResolvingNextTrack = true
             try {
                 val resolvedTrack = withContext(Dispatchers.IO) {
                     resolveOnlineTrackStream(nextItem)
                 }
+                if (!queueCoordinator.shouldCommitPrefetch(capturedSessionGen, capturedPlayNextGen)) {
+                    return@launch
+                }
                 if (resolvedTrack != null) {
                     if (_activePlaylistSession.value == null) {
-                        _onlineUpNextQueue.value = _onlineUpNextQueue.value.filterNot { it.recordingIdentity == nextItem.recordingIdentity }
+                        queueCoordinator.removeFromUpNext(nextItem.recordingIdentity)
+                        _onlineUpNextQueue.value = queueCoordinator.upNextQueue
                     }
                     lastResolvedTrackIdentity = nextItem.recordingIdentity
+                    queueCoordinator.markPrefetchResolved(nextItem.recordingIdentity)
                     playedOnlineIdentities.add(nextItem.recordingIdentity)
                     nextItem.sources.forEach { playedOnlineIdentities.add(it.providerTrackId) }
                     resolvedOnlineTracks[resolvedTrack.uri] = resolvedTrack
                     playback.addToQueue(resolvedTrack)
                 } else {
                     if (_activePlaylistSession.value == null) {
-                        _onlineUpNextQueue.value = _onlineUpNextQueue.value.filterNot { it.recordingIdentity == nextItem.recordingIdentity }
+                        queueCoordinator.removeFromUpNext(nextItem.recordingIdentity)
+                        _onlineUpNextQueue.value = queueCoordinator.upNextQueue
                     }
                 }
             } finally {
@@ -1091,6 +1231,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun onTrackTransitioned(track: Track?) {
         if (track != null) {
             lastResolvedTrackIdentity = null
+            queueCoordinator.clearResolvedIdentity()
             lastTrackedUri = track.uri
             lastListenTickAtMs = System.currentTimeMillis()
             viewModelScope.launch {
@@ -1100,6 +1241,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             playedOnlineIdentities.add(track.uri)
             resolvedOnlineTracks[track.uri]?.let {
                 currentPlayingOnlineTrack.value = it
+            }
+
+            // If this track was explicitly inserted via Play Next, do not corrupt or
+            // advance the active playlist session index.
+            if (queueCoordinator.consumeExplicitPlayNext(track.uri)) {
+                return
             }
 
             val session = _activePlaylistSession.value
@@ -1123,7 +1270,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             if (_autoplayEnabled.value && _onlineUpNextQueue.value.size < 3 && _activePlaylistSession.value == null) {
-                viewModelScope.launch {
+                val capturedSessionGen = queueCoordinator.sessionGeneration
+                autoplayFetchJob?.cancel()
+                autoplayFetchJob = viewModelScope.launch {
                     val anchor = _onlineUpNextQueue.value.lastOrNull()?.let { rec ->
                         Track(
                             id = -1L,
@@ -1134,12 +1283,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     } ?: track
 
                     val newRecommendations = recommendationEngine.getOnlineRecommendations(anchor, limit = 15)
+                    if (queueCoordinator.sessionGeneration != capturedSessionGen) return@launch
                     val unplayed = newRecommendations.filter { rec ->
                         rec.recordingIdentity !in playedOnlineIdentities &&
                             rec.sources.none { it.providerTrackId in playedOnlineIdentities }
                     }
                     if (unplayed.isNotEmpty()) {
-                        _onlineUpNextQueue.value = _onlineUpNextQueue.value + unplayed
+                        queueCoordinator.appendUpNextQueue(unplayed)
+                        _onlineUpNextQueue.value = queueCoordinator.upNextQueue
                         triggerPreFetchNextTrack()
                     }
                 }
@@ -1206,7 +1357,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (resolved != null) {
                     resolvedOnlineTracks[resolved.uri] = resolved
                     currentPlayingOnlineTrack.value = resolved
-                    playback.play(resolved, listOf(resolved))
+                    playback.play(resolved, listOf(resolved), notifySessionReset = false)
                     triggerPreFetchNextTrack()
                     return@launch
                 }
@@ -1215,17 +1366,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val nextRecording = _onlineUpNextQueue.value.firstOrNull()
             if (nextRecording != null) {
                 currentPlayingOnlineTrack.value?.let { playedOnlineHistory.addLast(it) }
-                _onlineUpNextQueue.value = _onlineUpNextQueue.value.drop(1)
+                queueCoordinator.popFirstUpNext()
+                _onlineUpNextQueue.value = queueCoordinator.upNextQueue
                 val resolved = withContext(Dispatchers.IO) {
                     resolveOnlineTrackStream(nextRecording)
                 }
                 if (resolved != null) {
                     lastResolvedTrackIdentity = nextRecording.recordingIdentity
+                    queueCoordinator.markPrefetchResolved(nextRecording.recordingIdentity)
                     playedOnlineIdentities.add(nextRecording.recordingIdentity)
                     nextRecording.sources.forEach { playedOnlineIdentities.add(it.providerTrackId) }
                     resolvedOnlineTracks[resolved.uri] = resolved
                     currentPlayingOnlineTrack.value = resolved
-                    playback.play(resolved, listOf(resolved))
+                    playback.play(resolved, listOf(resolved), notifySessionReset = false)
                     triggerPreFetchNextTrack()
                     return@launch
                 }
@@ -1263,7 +1416,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 if (resolved != null) {
                     resolvedOnlineTracks[resolved.uri] = resolved
                     currentPlayingOnlineTrack.value = resolved
-                    playback.play(resolved, listOf(resolved))
+                    playback.play(resolved, listOf(resolved), notifySessionReset = false)
                     triggerPreFetchNextTrack()
                     return@launch
                 }
@@ -1273,7 +1426,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (playedOnlineHistory.isNotEmpty()) {
                 val prevTrack = playedOnlineHistory.removeLast()
                 currentPlayingOnlineTrack.value = prevTrack
-                playback.play(prevTrack, listOf(prevTrack))
+                playback.play(prevTrack, listOf(prevTrack), notifySessionReset = false)
                 triggerPreFetchNextTrack()
                 return@launch
             }
@@ -1987,6 +2140,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun playNext(track: Track) = playback.playNext(track)
     fun playNext(tracks: List<Track>) = playback.playNext(tracks)
+    fun playNext(onlineTrack: CanonicalRecording) {
+        playNextOnlineJob?.cancel()
+        val capturedSessionGen = queueCoordinator.sessionGeneration
+        val playNextGen = queueCoordinator.registerExplicitPlayNext(listOf(onlineTrack.recordingIdentity))
+        prefetchNextJob?.cancel()
+        prefetchNextJob = null
+        isResolvingNextTrack = false
+
+        playNextOnlineJob = viewModelScope.launch {
+            val derivedId = DownloadIngestionRequest.deriveRecordingIdentity(onlineTrack.artist, onlineTrack.title)
+            val downloadedUri: String? = withContext(Dispatchers.IO) {
+                (downloadsDao.findCompletedByRecordingIdentity(onlineTrack.recordingIdentity)
+                    ?: downloadsDao.findCompletedByRecordingIdentity(derivedId))
+                    ?.takeIf { it.status == DownloadStatus.COMPLETED.name && it.trackUri.isNotBlank() }
+                    ?.trackUri
+            }
+            if (queueCoordinator.sessionGeneration != capturedSessionGen) return@launch
+
+            val resolvedTrack = if (downloadedUri != null && withContext(Dispatchers.IO) { isUriReadable(downloadedUri) }) {
+                container.library.track(downloadedUri) ?: Track(
+                    id = -1L,
+                    uri = downloadedUri,
+                    title = onlineTrack.title,
+                    artist = onlineTrack.artist,
+                    album = onlineTrack.album,
+                    durationMs = onlineTrack.durationMs,
+                    customArtworkUri = onlineTrack.artworkUrl.takeIf { it.isNotBlank() },
+                )
+            } else {
+                withContext(Dispatchers.IO) { resolveOnlineTrackStream(onlineTrack) }
+            }
+
+            if (queueCoordinator.sessionGeneration != capturedSessionGen) return@launch
+            if (resolvedTrack != null) {
+                resolvedOnlineTracks[resolvedTrack.uri] = resolvedTrack
+                queueCoordinator.registerExplicitPlayNext(listOf(resolvedTrack.uri))
+                playback.playNext(resolvedTrack)
+                Toast.makeText(appContext, "Added to Play Next: ${resolvedTrack.title}", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(appContext, "Unable to queue ${onlineTrack.title}", Toast.LENGTH_SHORT).show()
+            }
+            // Keep playNextGen referenced so linter doesn't flag unused
+            if (playNextGen < 0L) Unit
+        }
+    }
     fun moveQueueItem(fromIndex: Int, toIndex: Int) = playback.moveMediaItem(fromIndex, toIndex)
     fun addToQueue(track: Track) = playback.addToQueue(track)
 
@@ -2494,6 +2692,296 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return null
     }
 
+    // ── Workstream 4: Podcasts, Video Podcasts, Lectures & Audiobooks ───────
+
+    fun selectPodcastCategory(category: dev.auralis.studio.library.PodcastCategory) {
+        _selectedPodcastCategory.value = category
+        viewModelScope.launch {
+            _isLoadingPodcasts.value = true
+            try {
+                _podcastEpisodes.value = podcastRepository.fetchCategoryEpisodes(category)
+            } finally {
+                _isLoadingPodcasts.value = false
+            }
+        }
+    }
+
+    fun searchPodcasts(query: String, category: dev.auralis.studio.library.PodcastCategory? = null) {
+        _podcastSearchQuery.value = query
+        viewModelScope.launch {
+            _isLoadingPodcasts.value = true
+            try {
+                _podcastEpisodes.value = podcastRepository.searchEpisodes(query, category = category)
+            } finally {
+                _isLoadingPodcasts.value = false
+            }
+        }
+    }
+
+    fun loadPersonalizedPodcasts() {
+        viewModelScope.launch {
+            _isLoadingPodcasts.value = true
+            try {
+                val recentTitles = tracks.value.take(5).map { it.artist }.filter { it.isNotBlank() }
+                _podcastEpisodes.value = podcastRepository.fetchPersonalizedRecommendations(
+                    recentTopics = listOf(_selectedPodcastCategory.value.displayName),
+                    historyTitles = recentTitles,
+                )
+            } finally {
+                _isLoadingPodcasts.value = false
+            }
+        }
+    }
+
+    fun setPodcastPlaybackMode(mode: dev.auralis.studio.library.PodcastPlaybackMode) {
+        _podcastPlaybackMode.value = mode
+        viewModelScope.launch {
+            container.settings.setPodcastPlaybackMode(mode.name)
+        }
+    }
+
+    fun setAutoSavePodcastTranscripts(enabled: Boolean) {
+        _autoSavePodcastTranscripts.value = enabled
+        viewModelScope.launch {
+            container.settings.setAutoSavePodcastTranscripts(enabled)
+        }
+    }
+
+    fun playPodcastEpisode(
+        episode: dev.auralis.studio.library.PodcastEpisode,
+        mode: dev.auralis.studio.library.PodcastPlaybackMode = _podcastPlaybackMode.value,
+    ) {
+        _activePodcastEpisode.value = episode
+        _podcastPlaybackMode.value = mode
+        _podcastVideoStreamUrl.value = null
+        clearActivePlaylistSession()
+        playOnlineJob?.cancel()
+        resetPlaybackSessionAnchor(anchorUri = episode.id, clearAutoplayQueue = true, persistAnchor = true)
+
+        playOnlineJob = viewModelScope.launch {
+            val savedTranscript = podcastRepository.loadOfflineTranscript(episode.id)
+            _activeEpisodeTranscript.value = savedTranscript
+
+            val watchUrl = episode.sourceUrl.ifBlank {
+                "https://www.youtube.com/watch?v=${episode.videoId}"
+            }
+            val resolved = withContext(Dispatchers.IO) {
+                container.mediaResolver.resolve(
+                    dev.auralis.studio.resolver.api.ResolverRequest(
+                        sourceUrl = watchUrl,
+                        sourceId = episode.videoId,
+                        intent = dev.auralis.studio.resolver.api.ResolveIntent.PLAYBACK,
+                    )
+                )
+            }
+            if (resolved is dev.auralis.studio.resolver.api.ResolverResult.Success) {
+                val audioUrl = resolved.lease?.url
+                    ?: resolved.media.rawFormats.firstOrNull { it.isAudioOnly && it.url.isNotBlank() }?.url
+                    ?: resolved.media.rawFormats.firstOrNull { it.url.isNotBlank() }?.url
+                val videoUrl = resolved.media.rawFormats.firstOrNull {
+                    !it.isAudioOnly && it.url.isNotBlank()
+                }?.url ?: audioUrl
+
+                if (mode == dev.auralis.studio.library.PodcastPlaybackMode.VIDEO) {
+                    _podcastVideoStreamUrl.value = videoUrl
+                }
+                val streamUri = audioUrl ?: videoUrl
+                if (!streamUri.isNullOrBlank()) {
+                    val epTrack = Track(
+                        id = -1L,
+                        uri = streamUri,
+                        title = episode.title,
+                        artist = episode.author,
+                        album = episode.category.displayName,
+                        durationMs = resolved.media.durationMs ?: episode.durationMs,
+                        customArtworkUri = episode.artworkUrl.takeIf { it.isNotBlank() },
+                    )
+                    resolvedOnlineTracks[streamUri] = epTrack
+                    currentPlayingOnlineTrack.value = epTrack
+                    playback.play(epTrack, listOf(epTrack), notifySessionReset = false)
+                    val resumePos = podcastRepository.getResumePosition(episode.id)?.positionMs ?: episode.resumePositionMs
+                    if (resumePos > 2_000L) {
+                        playback.seekTo(resumePos)
+                    }
+                    if (_autoSavePodcastTranscripts.value && savedTranscript == null) {
+                        downloadEpisodeTranscriptAndTranslation(episode, translateToLang = null)
+                    }
+                }
+            } else {
+                Toast.makeText(appContext, "Unable to play episode right now", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun saveCurrentPodcastProgress(positionMs: Long, durationMs: Long) {
+        val episode = _activePodcastEpisode.value ?: return
+        viewModelScope.launch {
+            val completed = durationMs > 0L && positionMs >= (durationMs - 15_000L)
+            podcastRepository.saveResumePosition(episode.id, positionMs, durationMs, completed)
+            _podcastResumePositions.value = podcastRepository.getAllResumePositions()
+        }
+    }
+
+    fun downloadPodcastEpisode(episode: dev.auralis.studio.library.PodcastEpisode) {
+        val canonicalUrl = episode.sourceUrl.ifBlank {
+            "https://www.youtube.com/watch?v=${episode.videoId}"
+        }
+        val descriptor = dev.auralis.studio.resolver.api.ResolverDownloadDescriptor(
+            source = "youtube",
+            sourceId = episode.videoId,
+            canonicalUrl = canonicalUrl,
+            title = episode.title,
+            artist = episode.author,
+            album = episode.category.displayName,
+            artworkUrl = episode.artworkUrl,
+            expectedDurationMs = episode.durationMs,
+            qualityPreference = when (downloadQuality.value) {
+                DownloadQuality.DATA_SAVER -> dev.auralis.studio.resolver.api.AudioQualityPreference.LOW
+                DownloadQuality.HIGH -> dev.auralis.studio.resolver.api.AudioQualityPreference.HIGH
+                DownloadQuality.BEST_AVAILABLE -> dev.auralis.studio.resolver.api.AudioQualityPreference.BEST
+            },
+            downloadCapability = dev.auralis.studio.resolver.api.DownloadCapability.PERMITTED,
+            allowLongForm = true,
+            isPodcastOrAudiobook = true,
+        )
+        enqueueResolverDownload(descriptor)
+        if (_autoSavePodcastTranscripts.value) {
+            downloadEpisodeTranscriptAndTranslation(episode, translateToLang = null)
+        }
+        Toast.makeText(appContext, appContext.getString(R.string.downloading_location, downloadFolderLocation.value), Toast.LENGTH_SHORT).show()
+    }
+
+    fun downloadEpisodeTranscriptAndTranslation(
+        episode: dev.auralis.studio.library.PodcastEpisode,
+        translateToLang: String? = "ar",
+    ) {
+        viewModelScope.launch {
+            _isDownloadingTranscript.value = true
+            try {
+                val saved = podcastRepository.downloadAndPersistTranscript(
+                    episode = episode,
+                    translateToLang = translateToLang,
+                    localAudioPath = episode.localAudioPath,
+                )
+                if (saved != null) {
+                    _activeEpisodeTranscript.value = saved
+                    Toast.makeText(appContext, "Transcript saved offline", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(appContext, "No captions available for this episode", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                _isDownloadingTranscript.value = false
+            }
+        }
+    }
+
+    fun loadEpisodeTranscript(episodeId: String) {
+        viewModelScope.launch {
+            _activeEpisodeTranscript.value = podcastRepository.loadOfflineTranscript(episodeId)
+        }
+    }
+
+    // ── Workstream 5: Spotify-Style Discovery & Smart Mixes ─────────────────
+
+    fun refreshDiscoveryFeed(includeOnline: Boolean = true) {
+        viewModelScope.launch {
+            _isLoadingDiscovery.value = true
+            try {
+                val history = withContext(Dispatchers.IO) {
+                    dao.observeHistory(200).first()
+                }
+                _discoveryFeed.value = discoveryEngine.generateDiscoveryFeed(
+                    allTracks = tracks.value,
+                    recentHistory = history,
+                    favorites = favorites.value,
+                    includeOnline = includeOnline,
+                )
+            } finally {
+                _isLoadingDiscovery.value = false
+            }
+        }
+    }
+
+    fun playDiscoveryMix(
+        mix: dev.auralis.studio.library.DiscoveryMix,
+        startIndex: Int = 0,
+        shuffle: Boolean = false,
+    ) {
+        if (mix.items.isEmpty()) return
+        val ordered = if (shuffle) mix.items.shuffled() else mix.items
+        val validIndex = startIndex.coerceIn(ordered.indices)
+        val firstItem = ordered[validIndex]
+
+        val remainingOnline = ordered.drop(validIndex + 1).mapNotNull { it.onlineRecording }
+        val localQueue = ordered.mapNotNull { it.localTrack }
+
+        if (firstItem.localTrack != null && remainingOnline.isEmpty()) {
+            playTrack(firstItem.localTrack, localQueue.ifEmpty { listOf(firstItem.localTrack) })
+        } else if (firstItem.onlineRecording != null) {
+            clearActivePlaylistSession()
+            playOnlineTrack(firstItem.onlineRecording, clearPlaylistSession = true)
+            if (remainingOnline.isNotEmpty()) {
+                queueCoordinator.setUpNextQueue(remainingOnline)
+                _onlineUpNextQueue.value = remainingOnline
+            }
+        } else if (firstItem.localTrack != null) {
+            playTrack(firstItem.localTrack, listOf(firstItem.localTrack))
+            if (remainingOnline.isNotEmpty()) {
+                queueCoordinator.setUpNextQueue(remainingOnline)
+                _onlineUpNextQueue.value = remainingOnline
+                triggerPreFetchNextTrack()
+            }
+        }
+    }
+
+    fun startSmartRadio(
+        seedTrack: Track? = null,
+        seedRecording: CanonicalRecording? = null,
+        moodQuery: String? = null,
+    ) {
+        viewModelScope.launch {
+            _isLoadingDiscovery.value = true
+            try {
+                val mix = discoveryEngine.buildSmartRadio(
+                    seedTrack = seedTrack,
+                    seedRecording = seedRecording,
+                    moodQuery = moodQuery,
+                    allTracks = tracks.value,
+                    favorites = favorites.value,
+                    limit = 25,
+                )
+                _activeSmartRadioMix.value = mix
+                playDiscoveryMix(mix, startIndex = 0, shuffle = false)
+            } finally {
+                _isLoadingDiscovery.value = false
+            }
+        }
+    }
+
+    fun saveMixAsPlaylist(
+        mix: dev.auralis.studio.library.DiscoveryMix,
+        customName: String? = null,
+    ) {
+        val playlistName = (customName ?: mix.title).trim()
+        if (playlistName.isBlank()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val uris = discoveryEngine.toPlaylistTrackUris(mix)
+            if (uris.isEmpty()) return@launch
+            val playlistId = dao.createPlaylist(
+                PlaylistEntity(
+                    name = playlistName,
+                    description = mix.subtitle,
+                )
+            )
+            uris.forEachIndexed { idx, uri ->
+                dao.insertPlaylistTrack(PlaylistTrackEntity(playlistId, uri, idx))
+            }
+            withContext(Dispatchers.Main) {
+                Toast.makeText(appContext, "Saved '$playlistName' (${uris.size} tracks)", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     override fun onCleared() {
         recommendationJob?.cancel()
         recommendationJob = null
@@ -2501,6 +2989,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onlineRecommendationJob = null
         playOnlineJob?.cancel()
         playOnlineJob = null
+        autoplayFetchJob?.cancel()
+        autoplayFetchJob = null
+        prefetchNextJob?.cancel()
+        prefetchNextJob = null
+        playNextOnlineJob?.cancel()
+        playNextOnlineJob = null
         dualDeckController.release()
         audioDspController.release()
         visualizerAnalyzer.stop()

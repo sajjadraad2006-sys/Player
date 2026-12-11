@@ -263,4 +263,58 @@ class PlaybackQueueTest {
             session.allTracks.map { it.recordingIdentity }.toSet(),
         )
     }
+
+    @Test
+    fun `session and anchor reset clears stale queue and invalidates inflight prefetch`() {
+        val coordinator = PlaybackQueueCoordinator()
+        val songAGen = coordinator.startNewSession(anchorUri = "yt:songA", clearUpNext = true)
+        coordinator.setUpNextQueue(listOf(dummyRecording("recA1", "Song A Next 1")))
+        coordinator.markPrefetchResolved("recA1")
+
+        val capturedPrefetchGen = coordinator.sessionGeneration
+        val capturedPlayNextGen = coordinator.playNextGeneration
+        assertTrue(coordinator.shouldCommitPrefetch(capturedPrefetchGen, capturedPlayNextGen))
+
+        // User explicitly switches to Song B
+        val songBGen = coordinator.startNewSession(anchorUri = "yt:songB", clearUpNext = true)
+        assertNotEquals(songAGen, songBGen)
+        assertEquals("yt:songB", coordinator.sessionAnchorUri)
+        assertTrue(coordinator.upNextQueue.isEmpty())
+        assertNull(coordinator.lastResolvedTrackIdentity)
+
+        // In-flight prefetch from Song A MUST be rejected
+        assertFalse(coordinator.shouldCommitPrefetch(capturedPrefetchGen, capturedPlayNextGen))
+    }
+
+    @Test
+    fun `playNext invalidates inflight autoplay prefetch and inserts at currentIndex plus 1`() {
+        val coordinator = PlaybackQueueCoordinator()
+        val sessionGen = coordinator.startNewSession(anchorUri = "yt:songA", clearUpNext = true)
+        val prefetchPlayNextGen = coordinator.playNextGeneration
+
+        val timeline = mutableListOf(
+            dummyTrack(1, "Song A"),
+            dummyTrack(2, "Autoplay Pending"),
+        )
+        val userTrack = dummyTrack(99, "User Play Next")
+
+        // User invokes Play Next while prefetch is in flight
+        coordinator.registerExplicitPlayNext(listOf(userTrack.uri))
+        val insertIdx = coordinator.insertPlayNext(timeline, currentIndex = 0, items = listOf(userTrack))
+
+        assertEquals(1, insertIdx)
+        assertEquals(listOf("Song A", "User Play Next", "Autoplay Pending"), timeline.map { it.title })
+        assertTrue(coordinator.consumeExplicitPlayNext(userTrack.uri))
+        // In-flight prefetch captured before Play Next MUST NOT commit ahead of Play Next
+        assertFalse(coordinator.shouldCommitPrefetch(sessionGen, prefetchPlayNextGen))
+    }
+
+    @Test
+    fun `computePlayNextInsertIndex handles empty or unset index safely`() {
+        assertEquals(0, PlaybackQueueCoordinator.computePlayNextInsertIndex(currentIndex = -1, queueSize = 0))
+        assertEquals(0, PlaybackQueueCoordinator.computePlayNextInsertIndex(currentIndex = -1, queueSize = 3))
+        assertEquals(1, PlaybackQueueCoordinator.computePlayNextInsertIndex(currentIndex = 0, queueSize = 1))
+        assertEquals(2, PlaybackQueueCoordinator.computePlayNextInsertIndex(currentIndex = 1, queueSize = 5))
+        assertEquals(3, PlaybackQueueCoordinator.computePlayNextInsertIndex(currentIndex = 10, queueSize = 3))
+    }
 }

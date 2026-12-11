@@ -94,6 +94,83 @@ data class SyncedLyrics(
 
     /** Playback position at which a timed line should become active. */
     fun seekPositionFor(line: LyricsLine): Long = (line.timeMs + offsetMs).coerceAtLeast(0L)
+
+    /**
+     * Ensures every synced vocal line has word-level timing spans ([LyricsLine.words])
+     * for universal word-by-word karaoke highlighting.
+     *
+     * Lines that already carry genuine provider word timings are preserved unchanged.
+     * Line-only synced lines receive smooth character-length-weighted spans between
+     * `line[i].timeMs` and `min(nextLine.timeMs, line[i].timeMs + estimatedDuration)`.
+     */
+    fun withSynthesizedWordTimings(): SyncedLyrics {
+        if (!synced || lines.isEmpty()) return this
+
+        val updated = lines.mapIndexed { index, line ->
+            if (line.hasWordTiming || line.timeMs < 0L || line.text.isBlank()) {
+                return@mapIndexed line
+            }
+            val trimmed = line.text.trim()
+            if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+                return@mapIndexed line
+            }
+
+            val tokens = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (tokens.isEmpty()) return@mapIndexed line
+
+            val estimatedDurationMs = (trimmed.length * 180L).coerceIn(1_500L, 6_000L)
+            val nextStartMs = (index + 1 until lines.size)
+                .asSequence()
+                .map { lines[it].timeMs }
+                .firstOrNull { it > line.timeMs }
+            val lineEndMs = if (nextStartMs != null) {
+                minOf(nextStartMs, line.timeMs + estimatedDurationMs)
+            } else {
+                line.timeMs + estimatedDurationMs
+            }.coerceAtLeast(line.timeMs + 200L)
+
+            val totalDurationMs = (lineEndMs - line.timeMs).coerceAtLeast(tokens.size.toLong())
+            val weights = tokens.map { it.length.coerceAtLeast(1).toLong() }
+            val totalWeight = weights.sum().coerceAtLeast(1L)
+
+            val words = ArrayList<LyricsWord>(tokens.size)
+            var cursorMs = line.timeMs
+            for (wIdx in tokens.indices) {
+                val wordText = if (wIdx == tokens.lastIndex) tokens[wIdx] else "${tokens[wIdx]} "
+                val endMs = if (wIdx == tokens.lastIndex) {
+                    lineEndMs
+                } else {
+                    val span = (totalDurationMs * weights[wIdx]) / totalWeight
+                    (cursorMs + span.coerceAtLeast(1L)).coerceAtMost(lineEndMs)
+                }
+                words.add(LyricsWord(startTimeMs = cursorMs, endTimeMs = endMs, text = wordText))
+                cursorMs = endMs
+            }
+
+            line.copy(words = words)
+        }
+
+        return copy(lines = updated)
+    }
+
+    /**
+     * Returns the active word index within [lineIndex] at [positionMs], or -1 if unavailable.
+     */
+    fun activeWordIndex(lineIndex: Int, positionMs: Long): Int {
+        val line = lines.getOrNull(lineIndex) ?: return -1
+        val words = line.words ?: return -1
+        if (words.isEmpty()) return -1
+        val adjusted = positionMs - offsetMs
+        var active = -1
+        for (i in words.indices) {
+            if (words[i].startTimeMs <= adjusted) {
+                active = i
+            } else {
+                break
+            }
+        }
+        return active
+    }
 }
 
 data class LyricsWindow(
