@@ -235,31 +235,39 @@ class LyruneDataSourceFactory(
     companion object {
         private const val DEFAULT_WEB_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
+        private const val ANDROID_UA =
+            "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
         private const val ANDROID_VR_UA =
             "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
         private const val IOS_UA =
             "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"
+        private const val VISIONOS_UA =
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
 
-        private val streamHeaders = ConcurrentHashMap<String, Map<String, String>>()
+        private val streamHeaders = object : LinkedHashMap<String, Map<String, String>>(64, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Map<String, String>>?): Boolean =
+                size > 96
+        }
 
         fun registerHeaders(url: String, headers: Map<String, String>) {
-            if (url.isBlank()) return
-            if (streamHeaders.size > 64) {
-                streamHeaders.clear()
-            }
-            if (headers.isNotEmpty()) {
+            if (url.isBlank() || headers.isEmpty()) return
+            synchronized(streamHeaders) {
                 streamHeaders[url] = headers
             }
         }
 
         internal fun resolveEffectiveHeaders(url: String): Map<String, String> {
-            val registered = streamHeaders[url]
+            val registered = synchronized(streamHeaders) { streamHeaders[url] }
             if (!registered.isNullOrEmpty()) return registered
 
             return when {
                 url.contains("c=ANDROID_VR", ignoreCase = true) -> mapOf("User-Agent" to ANDROID_VR_UA)
+                url.contains("c=ANDROID", ignoreCase = true) -> mapOf("User-Agent" to ANDROID_UA)
                 url.contains("c=IOS", ignoreCase = true) -> mapOf("User-Agent" to IOS_UA)
-                url.contains("c=WEB", ignoreCase = true) || url.contains("c=TVHTML5", ignoreCase = true) -> mapOf(
+                url.contains("c=VISIONOS", ignoreCase = true) -> mapOf("User-Agent" to VISIONOS_UA)
+                url.contains("c=WEB", ignoreCase = true) ||
+                    url.contains("c=TVHTML5", ignoreCase = true) ||
+                    url.contains("c=MWEB", ignoreCase = true) -> mapOf(
                     "User-Agent" to DEFAULT_WEB_UA,
                     "Origin" to "https://www.youtube.com",
                     "Referer" to "https://www.youtube.com/",

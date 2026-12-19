@@ -41,15 +41,17 @@ import kotlin.math.abs
 private const val TAG = "YouTubeCaptions"
 
 /**
- * Robust captions and timed text resolver from YouTube Innertube endpoints.
- * Serves as a high-precision, synced fallback for Arabic, regional, and non-English
+ * Robust captions, timed text, and official YouTube Music lyrics resolver from YouTube Innertube.
+ * Serves as a high-precision synced/studio fallback for Arabic, regional, and non-English
  * songs when open databases like LRCLIB have no entry.
  *
  * Strategies:
  * 1. Multi-candidate search targeting official audio, lyrics, and regional queries.
- * 2. VISIONOS Innertube client for official & auto-generated timed captions (ASR).
- * 3. Video description lyrics extraction for songs without closed captions.
- * 4. Automatic Arabic translation via timedtext tlang=ar and Google Translator fallback.
+ * 2. ANDROID Innertube player client (verified reliable) with fallback to VISIONOS, ANDROID_VR,
+ *    TVHTML5, WEB, watch HTML, and optional yt-dlp subtitle extraction.
+ * 3. YouTube Music native lyrics tab (`WEB_REMIX` /next -> `ANDROID_MUSIC` /browse).
+ * 4. Video description lyrics extraction (via ANDROID client, falling back to WEB).
+ * 5. Opt-in Arabic translation via timedtext tlang=ar and Google Translator fallback.
  */
 class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -76,61 +78,106 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
         val baseUrl: String,
         val lang: String,
         val isArabic: Boolean,
+        val isAsr: Boolean = false,
+        val userAgent: String? = null,
     )
 
     /**
-     * Fetches the full transcript/captions for a YouTube [videoId] with timestamps/cues.
-     * Translation is strictly opt-in ([targetLang] defaults to null).
-     * Suitable for Podcast/Audiobook transcript download and offline persistence.
+     * Fetches the full transcript/captions (or studio YouTube Music lyrics for music tracks)
+     * for a YouTube [videoId]. Translation is strictly opt-in ([targetLang] defaults to null).
+     * Suitable for both songs and Podcast/Audiobook transcript download.
      */
     suspend fun fetchTranscript(
         videoId: String,
         preferArabic: Boolean = false,
         targetLang: String? = null,
         ytDlpCaptionFallback: (suspend (String) -> List<CaptionTrackInfo>)? = null,
+        preferMusicLyrics: Boolean = false,
     ): CaptionsResult? = withContext(Dispatchers.IO) {
         val cleanId = videoId.trim()
         if (cleanId.isBlank()) return@withContext null
 
         try {
-            // 1. Try timed caption tracks (VISIONOS, IOS, ANDROID_VR, TVHTML5, WEB, watch HTML)
-            //    and fall back to yt-dlp subtitle extraction when Innertube/HTML yields nothing.
-            val candidateTracks = mutableListOf<CaptionTrackInfo>()
-            fetchCaptionTrackInfo(cleanId, preferArabic = preferArabic)?.let { candidateTracks.add(it) }
-            if (candidateTracks.isEmpty() && ytDlpCaptionFallback != null) {
-                val ytTracks = ytDlpCaptionFallback.invoke(cleanId)
+            // 1. Collect candidate timed caption tracks across reliable Innertube clients
+            //    (ANDROID first, then VISIONOS, ANDROID_VR, TVHTML5, WEB, watch HTML).
+            val candidateTracks = fetchCandidateCaptionTracks(cleanId, preferArabic = preferArabic).toMutableList()
+
+            suspend fun tryTrackList(tracks: List<CaptionTrackInfo>): CaptionsResult? {
+                for (trackInfo in tracks) {
+                    val originalLines = fetchAndParseCaptions(trackInfo.baseUrl, trackInfo.userAgent)
+                    if (originalLines.isNotEmpty()) {
+                        val shouldTranslate = !targetLang.isNullOrBlank() &&
+                            !trackInfo.lang.startsWith(targetLang, ignoreCase = true)
+                        val finalLines = if (shouldTranslate) {
+                            translateCaptionLines(originalLines, trackInfo.baseUrl, targetLang!!, trackInfo.userAgent)
+                        } else {
+                            originalLines
+                        }
+                        val lrc = toLrc(finalLines)
+                        val plain = finalLines.joinToString("\n") { it.text }
+                        val syncedLyrics = SyncedLyrics(
+                            lines = finalLines,
+                            synced = true,
+                            source = LyricsSource.YOUTUBE_CAPTIONS,
+                        )
+                        return CaptionsResult(syncedLyrics, lrc, plain, cleanId)
+                    }
+                }
+                return null
+            }
+
+            // 1a. Try manual (human-authored) synced captions first — best quality for both songs & podcasts
+            val manualTracks = candidateTracks.filterNot { it.isAsr }
+            if (manualTracks.isNotEmpty()) {
+                tryTrackList(manualTracks)?.let { return@withContext it }
+            }
+
+            // 1b. For music tracks, try YouTube Music official studio lyrics before falling back to noisy ASR
+            val musicLyricsResult = if (preferMusicLyrics) {
+                fetchYouTubeMusicLyrics(cleanId, preferArabic = preferArabic)
+            } else null
+            if (musicLyricsResult != null && musicLyricsResult.lines.isNotEmpty()) {
+                val isTargetAr = targetLang.equals("ar", ignoreCase = true)
+                val alreadyAr = isTargetAr && LyricsMetadataNormalizer.isArabic(musicLyricsResult.lines.first().text)
+                val finalLines = if (!targetLang.isNullOrBlank() && !alreadyAr) {
+                    LyricsTranslator.translateLines(musicLyricsResult.lines, targetLang)
+                } else {
+                    musicLyricsResult.lines
+                }
+                val lrc = if (musicLyricsResult.synced) toLrc(finalLines) else ""
+                val plain = finalLines.joinToString("\n") { it.text }
+                val syncedLyrics = SyncedLyrics(
+                    lines = finalLines,
+                    synced = musicLyricsResult.synced,
+                    source = LyricsSource.YOUTUBE_CAPTIONS,
+                )
+                return@withContext CaptionsResult(syncedLyrics, lrc, plain, cleanId)
+            }
+
+            // 1c. Try remaining (ASR / auto-generated) Innertube caption tracks
+            val asrTracks = candidateTracks.filter { it.isAsr }
+            if (asrTracks.isNotEmpty()) {
+                tryTrackList(asrTracks)?.let { return@withContext it }
+            }
+
+            // 1d. Always run yt-dlp subtitle fallback if Innertube tracks were empty OR all failed to fetch/parse
+            if (ytDlpCaptionFallback != null) {
+                val ytTracks = runCatching { ytDlpCaptionFallback.invoke(cleanId) }.getOrDefault(emptyList())
                     .filter { it.baseUrl.isNotBlank() }
                     .sortedWith(
-                        compareByDescending<CaptionTrackInfo> { !it.baseUrl.contains("tlang=") }
+                        compareByDescending<CaptionTrackInfo> { !it.isAsr }
+                            .thenByDescending { !it.baseUrl.contains("tlang=") }
                             .thenByDescending { if (preferArabic) it.isArabic else it.lang.startsWith("en", true) }
                             .thenByDescending { it.isArabic || it.lang.startsWith("en", true) }
                             .thenByDescending { it.baseUrl.contains("fmt=json3") || it.baseUrl.contains("fmt=srv3") }
                     )
-                candidateTracks.addAll(ytTracks.take(4))
-            }
-
-            for (trackInfo in candidateTracks) {
-                val originalLines = fetchAndParseCaptions(trackInfo.baseUrl)
-                if (originalLines.isNotEmpty()) {
-                    val shouldTranslate = !targetLang.isNullOrBlank() &&
-                        !trackInfo.lang.startsWith(targetLang, ignoreCase = true)
-                    val finalLines = if (shouldTranslate) {
-                        translateCaptionLines(originalLines, trackInfo.baseUrl, targetLang!!)
-                    } else {
-                        originalLines
-                    }
-                    val lrc = toLrc(finalLines)
-                    val plain = finalLines.joinToString("\n") { it.text }
-                    val syncedLyrics = SyncedLyrics(
-                        lines = finalLines,
-                        synced = true,
-                        source = LyricsSource.YOUTUBE_CAPTIONS,
-                    )
-                    return@withContext CaptionsResult(syncedLyrics, lrc, plain, cleanId)
+                if (ytTracks.isNotEmpty()) {
+                    tryTrackList(ytTracks.take(6))?.let { return@withContext it }
                 }
             }
 
-            // 2. Fallback: Extract lyrics/transcript from video description
+            // 1e. If we didn't check YouTube Music lyrics earlier (non-music fallback skipped), check once only for music
+            // 2. Fallback: Extract lyrics/transcript from video description (ANDROID client first, then WEB)
             val descResult = fetchLyricsFromDescription(cleanId)
             if (descResult != null && descResult.lines.isNotEmpty()) {
                 val isTargetAr = targetLang.equals("ar", ignoreCase = true)
@@ -162,6 +209,7 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
         originalLines: List<LyricsLine>,
         baseUrl: String,
         targetLang: String,
+        userAgent: String? = null,
     ): List<LyricsLine> {
         return try {
             val translatedUrl = if (baseUrl.contains("tlang=")) {
@@ -170,7 +218,7 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
                 val sep = if (baseUrl.contains("?")) "&" else "?"
                 "${baseUrl}${sep}tlang=$targetLang"
             }
-            val transLines = fetchAndParseCaptions(translatedUrl)
+            val transLines = fetchAndParseCaptions(translatedUrl, userAgent)
             if (transLines.isNotEmpty()) {
                 val matched = originalLines.mapIndexed { idx, orig ->
                     val match = transLines.firstOrNull { abs(it.timeMs - orig.timeMs) < 1200L }
@@ -196,22 +244,37 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
     }
 
     /**
-     * Resolves synced lyrics from YouTube captions or video description for the given track.
+     * Resolves synced captions or official YouTube Music / description lyrics for the given track.
      * Translation is strictly opt-in ([translateToArabic] defaults to false).
      */
-    suspend fun resolve(track: Track, translateToArabic: Boolean = false): CaptionsResult? = withContext(Dispatchers.IO) {
+    suspend fun resolve(
+        track: Track,
+        translateToArabic: Boolean = false,
+        ytDlpCaptionFallback: (suspend (String) -> List<CaptionTrackInfo>)? = null,
+    ): CaptionsResult? = withContext(Dispatchers.IO) {
         try {
             val candidateVideoIds = collectCandidateVideoIds(track)
             if (candidateVideoIds.isEmpty()) return@withContext null
             val preferArabic = LyricsMetadataNormalizer.isArabic(track.title) ||
                 LyricsMetadataNormalizer.isArabic(track.artist)
             val targetLang = if (translateToArabic) "ar" else null
+            val isLongForm = track.durationMs > 12 * 60_000L
 
+            var plainFallback: CaptionsResult? = null
             for (videoId in candidateVideoIds) {
-                val result = fetchTranscript(videoId, preferArabic = preferArabic, targetLang = targetLang)
-                if (result != null) return@withContext result
+                val result = fetchTranscript(
+                    videoId = videoId,
+                    preferArabic = preferArabic,
+                    targetLang = targetLang,
+                    ytDlpCaptionFallback = ytDlpCaptionFallback,
+                    preferMusicLyrics = !isLongForm,
+                )
+                if (result != null) {
+                    if (result.lyrics.synced) return@withContext result
+                    if (plainFallback == null) plainFallback = result
+                }
             }
-            null
+            plainFallback
         } catch (ce: CancellationException) {
             throw ce
         } catch (e: Exception) {
@@ -329,11 +392,27 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
         return results
     }
 
-    private suspend fun fetchCaptionTrackInfo(videoId: String, preferArabic: Boolean = false): CaptionTrackInfo? {
-        // Priority 1: VISIONOS client (bypasses bot checks & exposes complete caption tracks including ASR)
-        // Priority 2: ANDROID_VR
-        // Priority 3: WEB
+    private suspend fun fetchCandidateCaptionTracks(
+        videoId: String,
+        preferArabic: Boolean = false,
+    ): List<CaptionTrackInfo> {
+        // Live-verified priority order:
+        // 1. ANDROID (returns status=OK + working srv3/json3 timedtext on music videos where others return LOGIN_REQUIRED)
+        // 2. VISIONOS
+        // 3. ANDROID_VR
+        // 4. TVHTML5
+        // 5. WEB
+        // 6. Watch page HTML (fallback only — often returns empty timedtext without PO token)
         val clientConfigs = listOf(
+            ClientConfig(
+                name = "ANDROID",
+                version = "20.10.38",
+                clientId = "3",
+                ua = ANDROID_CLIENT_UA,
+                osName = "Android",
+                osVersion = "11",
+                androidSdkVersion = 30,
+            ),
             ClientConfig(
                 name = "VISIONOS",
                 version = "1.02",
@@ -355,16 +434,6 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
                 osVersion = "12L",
             ),
             ClientConfig(
-                name = "IOS",
-                version = "19.29.1",
-                clientId = "5",
-                ua = "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)",
-                deviceMake = "Apple",
-                deviceModel = "iPhone16,2",
-                osName = "iPhone",
-                osVersion = "17.5.1.21F90",
-            ),
-            ClientConfig(
                 name = "TVHTML5",
                 version = "7.20240724.13.00",
                 clientId = "7",
@@ -374,9 +443,12 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
                 name = "WEB",
                 version = "2.20240901.00.00",
                 clientId = "1",
-                ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+                ua = WEB_CLIENT_UA,
             ),
         )
+
+        val collected = mutableListOf<CaptionTrackInfo>()
+        val seenUrls = mutableSetOf<String>()
 
         for (cfg in clientConfigs) {
             try {
@@ -392,6 +464,7 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
                             cfg.deviceModel?.let { put("deviceModel", it) }
                             cfg.osName?.let { put("osName", it) }
                             cfg.osVersion?.let { put("osVersion", it) }
+                            cfg.androidSdkVersion?.let { put("androidSdkVersion", it) }
                         }
                     }
                 }
@@ -412,38 +485,54 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
 
                 if (captions.isEmpty()) continue
 
-                val bestTrack = selectBestCaptionTrack(captions, preferArabic)
-                if (bestTrack != null) return bestTrack
+                val ranked = rankCaptionTracks(captions, preferArabic, cfg.ua)
+                for (t in ranked) {
+                    if (seenUrls.add(t.baseUrl)) {
+                        collected.add(t)
+                    }
+                }
+                // Stop once we already have a strong manual track from a reliable client
+                if (ranked.any { !it.isAsr } && cfg.name == "ANDROID") {
+                    break
+                }
             } catch (_: Exception) {}
         }
 
         // Fallback: parse captionTracks directly from watch page HTML
-        try {
-            val watchResp = client.get("https://www.youtube.com/watch?v=$videoId&hl=en") {
-                header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
-                header("Accept-Language", "en-US,en;q=0.9,ar;q=0.8")
-            }
-            if (watchResp.status.isSuccess()) {
-                val html = watchResp.bodyAsText()
-                val match = Regex("\"captionTracks\"\\s*:\\s*(\\[.*?\\])").find(html)
-                val rawArray = match?.groupValues?.getOrNull(1)
-                if (!rawArray.isNullOrBlank()) {
-                    val captions = json.parseToJsonElement(rawArray).jsonArray
-                    if (captions.isNotEmpty()) {
-                        val bestTrack = selectBestCaptionTrack(captions, preferArabic)
-                        if (bestTrack != null) return bestTrack
+        if (collected.isEmpty()) {
+            try {
+                val watchResp = client.get("https://www.youtube.com/watch?v=$videoId&hl=en") {
+                    header("User-Agent", WEB_CLIENT_UA)
+                    header("Accept-Language", "en-US,en;q=0.9,ar;q=0.8")
+                }
+                if (watchResp.status.isSuccess()) {
+                    val html = watchResp.bodyAsText()
+                    val match = Regex("\"captionTracks\"\\s*:\\s*(\\[.*?\\])").find(html)
+                    val rawArray = match?.groupValues?.getOrNull(1)
+                    if (!rawArray.isNullOrBlank()) {
+                        val captions = json.parseToJsonElement(rawArray).jsonArray
+                        if (captions.isNotEmpty()) {
+                            rankCaptionTracks(captions, preferArabic, WEB_CLIENT_UA).forEach { t ->
+                                if (seenUrls.add(t.baseUrl)) collected.add(t)
+                            }
+                        }
                     }
                 }
-            }
-        } catch (_: Exception) {}
+            } catch (_: Exception) {}
+        }
 
-        return null
+        return collected
     }
 
-    internal fun selectBestCaptionTrack(captions: JsonArray, preferArabic: Boolean): CaptionTrackInfo? {
-        var best: CaptionTrackInfo? = null
-        var bestRank = Int.MIN_VALUE
+    internal fun selectBestCaptionTrack(captions: JsonArray, preferArabic: Boolean): CaptionTrackInfo? =
+        rankCaptionTracks(captions, preferArabic, userAgent = null).firstOrNull()
 
+    internal fun rankCaptionTracks(
+        captions: JsonArray,
+        preferArabic: Boolean,
+        userAgent: String? = null,
+    ): List<CaptionTrackInfo> {
+        val ranked = mutableListOf<Pair<Int, CaptionTrackInfo>>()
         for (item in captions) {
             val obj = item.jsonObject
             val baseUrl = obj["baseUrl"]?.jsonPrimitive?.contentOrNull ?: continue
@@ -461,12 +550,193 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
                     isEn -> 10
                     else -> 0
                 }
-            if (rank > bestRank) {
-                bestRank = rank
-                best = CaptionTrackInfo(baseUrl, lang, isArabic = isAr)
-            }
+            ranked.add(rank to CaptionTrackInfo(baseUrl, lang, isArabic = isAr, isAsr = isAsr, userAgent = userAgent))
         }
-        return best
+        return ranked.sortedByDescending { it.first }.map { it.second }
+    }
+
+    /**
+     * Extracts clean studio lyrics directly from YouTube Music (`music.youtube.com/youtubei/v1/next`
+     * -> `ANDROID_MUSIC` / `WEB_REMIX` `browse`). Uses real `cueRange` timestamps if provided by
+     * YouTube Music; otherwise preserves `timeMs = -1L` and `synced = false`.
+     */
+    internal suspend fun fetchYouTubeMusicLyrics(
+        videoId: String,
+        preferArabic: Boolean = false,
+    ): DescriptionLyricsResult? {
+        return try {
+            val nextPayload = buildJsonObject {
+                put("videoId", videoId)
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", "WEB_REMIX")
+                        put("clientVersion", "1.20241120.01.00")
+                        put("hl", if (preferArabic) "ar" else "en")
+                        put("gl", if (preferArabic) "IQ" else "US")
+                    }
+                }
+            }
+            val nextResp = client.post("https://music.youtube.com/youtubei/v1/next") {
+                contentType(ContentType.Application.Json)
+                setBody(nextPayload.toString())
+                header("X-YouTube-Client-Name", "67")
+                header("X-YouTube-Client-Version", "1.20241120.01.00")
+                header("Origin", "https://music.youtube.com")
+                header("Referer", "https://music.youtube.com/")
+                header("User-Agent", WEB_CLIENT_UA)
+            }
+            if (!nextResp.status.isSuccess()) return null
+            val nextRoot = json.parseToJsonElement(nextResp.bodyAsText()).jsonObject
+            val tabs = nextRoot["contents"]?.jsonObject
+                ?.get("singleColumnMusicWatchNextResultsRenderer")?.jsonObject
+                ?.get("tabbedRenderer")?.jsonObject
+                ?.get("watchNextTabbedResultsRenderer")?.jsonObject
+                ?.get("tabs")?.jsonArray ?: return null
+
+            var browseId: String? = null
+            for (tab in tabs) {
+                val tr = tab.jsonObject["tabRenderer"]?.jsonObject ?: continue
+                val title = tr["title"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val epId = tr["endpoint"]?.jsonObject
+                    ?.get("browseEndpoint")?.jsonObject
+                    ?.get("browseId")?.jsonPrimitive?.contentOrNull
+                if (!epId.isNullOrBlank() && (title.equals("Lyrics", true) || title == "كلمات" || epId.startsWith("MPLYt"))) {
+                    browseId = epId
+                    break
+                }
+            }
+            val targetBrowseId = browseId ?: return null
+
+            // 1. Try ANDROID_MUSIC browse (returns structured timedLyricsData lines, with cueRange when available)
+            val androidBrowsePayload = buildJsonObject {
+                put("browseId", targetBrowseId)
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", "ANDROID_MUSIC")
+                        put("clientVersion", "7.27.52")
+                        put("androidSdkVersion", 34)
+                        put("osName", "Android")
+                        put("osVersion", "14")
+                        put("hl", if (preferArabic) "ar" else "en")
+                        put("gl", if (preferArabic) "IQ" else "US")
+                    }
+                }
+            }
+            val amResp = runCatching {
+                client.post("https://music.youtube.com/youtubei/v1/browse") {
+                    contentType(ContentType.Application.Json)
+                    setBody(androidBrowsePayload.toString())
+                    header("X-YouTube-Client-Name", "21")
+                    header("X-YouTube-Client-Version", "7.27.52")
+                    header("User-Agent", ANDROID_MUSIC_UA)
+                }
+            }.getOrNull()
+            if (amResp != null && amResp.status.isSuccess()) {
+                val parsed = parseYouTubeMusicLyricsJson(amResp.bodyAsText())
+                if (parsed != null && parsed.lines.isNotEmpty()) return parsed
+            }
+
+            // 2. Fallback to WEB_REMIX browse (musicDescriptionShelfRenderer)
+            val webBrowsePayload = buildJsonObject {
+                put("browseId", targetBrowseId)
+                putJsonObject("context") {
+                    putJsonObject("client") {
+                        put("clientName", "WEB_REMIX")
+                        put("clientVersion", "1.20241120.01.00")
+                        put("hl", if (preferArabic) "ar" else "en")
+                        put("gl", if (preferArabic) "IQ" else "US")
+                    }
+                }
+            }
+            val webResp = runCatching {
+                client.post("https://music.youtube.com/youtubei/v1/browse") {
+                    contentType(ContentType.Application.Json)
+                    setBody(webBrowsePayload.toString())
+                    header("X-YouTube-Client-Name", "67")
+                    header("X-YouTube-Client-Version", "1.20241120.01.00")
+                    header("Origin", "https://music.youtube.com")
+                    header("Referer", "https://music.youtube.com/")
+                    header("User-Agent", WEB_CLIENT_UA)
+                }
+            }.getOrNull()
+            if (webResp != null && webResp.status.isSuccess()) {
+                val parsed = parseYouTubeMusicLyricsJson(webResp.bodyAsText())
+                if (parsed != null && parsed.lines.isNotEmpty()) return parsed
+            }
+            null
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun parseYouTubeMusicLyricsJson(rawJson: String): DescriptionLyricsResult? {
+        return try {
+            val root = json.parseToJsonElement(rawJson)
+            val timedArray = findJsonKey(root, "timedLyricsData") as? JsonArray
+            if (timedArray != null && timedArray.isNotEmpty()) {
+                val lines = mutableListOf<LyricsLine>()
+                var syncedCount = 0
+                for (item in timedArray) {
+                    val obj = item as? JsonObject ?: continue
+                    val rawLine = obj["lyricLine"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                    if (rawLine.isBlank()) continue
+                    val startMs = obj["cueRange"]?.jsonObject
+                        ?.get("startTimeMilliseconds")?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                    if (startMs != null && startMs >= 0L) {
+                        syncedCount++
+                        lines.add(LyricsLine(timeMs = startMs, text = rawLine))
+                    } else {
+                        lines.add(LyricsLine(timeMs = -1L, text = rawLine))
+                    }
+                }
+                if (lines.size >= 3) {
+                    val isSynced = syncedCount >= lines.size / 2 && syncedCount >= 3
+                    return DescriptionLyricsResult(
+                        lines = if (isSynced) lines.filter { it.timeMs >= 0L }.sortedBy { it.timeMs } else lines.map { it.copy(timeMs = -1L) },
+                        synced = isSynced,
+                    )
+                }
+            }
+
+            val shelf = findJsonKey(root, "musicDescriptionShelfRenderer") as? JsonObject
+            val descRuns = shelf?.get("description")?.jsonObject?.get("runs")?.jsonArray
+            val plainText = descRuns?.mapNotNull { it.jsonObject["text"]?.jsonPrimitive?.contentOrNull }?.joinToString("").orEmpty()
+            if (plainText.isNotBlank()) {
+                val cleanLines = plainText.lines()
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() && !it.startsWith("Source:", true) }
+                if (cleanLines.size >= 3) {
+                    return DescriptionLyricsResult(
+                        lines = cleanLines.map { LyricsLine(timeMs = -1L, text = it) },
+                        synced = false,
+                    )
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun findJsonKey(element: JsonElement, key: String): JsonElement? {
+        return when (element) {
+            is JsonObject -> {
+                if (element.containsKey(key)) return element[key]
+                for (value in element.values) {
+                    findJsonKey(value, key)?.let { return it }
+                }
+                null
+            }
+            is JsonArray -> {
+                for (item in element) {
+                    findJsonKey(item, key)?.let { return it }
+                }
+                null
+            }
+            else -> null
+        }
     }
 
     private data class ClientConfig(
@@ -478,39 +748,60 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
         val deviceModel: String? = null,
         val osName: String? = null,
         val osVersion: String? = null,
+        val androidSdkVersion: Int? = null,
     )
 
-    private data class DescriptionLyricsResult(val lines: List<LyricsLine>, val synced: Boolean)
+    internal data class DescriptionLyricsResult(val lines: List<LyricsLine>, val synced: Boolean)
 
     private suspend fun fetchLyricsFromDescription(videoId: String): DescriptionLyricsResult? {
-        return try {
-            val payload = buildJsonObject {
-                put("videoId", videoId)
-                putJsonObject("context") {
-                    putJsonObject("client") {
-                        put("clientName", "WEB")
-                        put("clientVersion", "2.20240901.00.00")
-                        put("hl", "ar")
-                        put("gl", "IQ")
+        val clients = listOf(
+            ClientConfig(
+                name = "ANDROID",
+                version = "20.10.38",
+                clientId = "3",
+                ua = ANDROID_CLIENT_UA,
+                osName = "Android",
+                osVersion = "11",
+                androidSdkVersion = 30,
+            ),
+            ClientConfig(
+                name = "WEB",
+                version = "2.20240901.00.00",
+                clientId = "1",
+                ua = WEB_CLIENT_UA,
+            ),
+        )
+        for (cfg in clients) {
+            val desc = runCatching {
+                val payload = buildJsonObject {
+                    put("videoId", videoId)
+                    putJsonObject("context") {
+                        putJsonObject("client") {
+                            put("clientName", cfg.name)
+                            put("clientVersion", cfg.version)
+                            put("hl", "ar")
+                            put("gl", "IQ")
+                            cfg.osName?.let { put("osName", it) }
+                            cfg.osVersion?.let { put("osVersion", it) }
+                            cfg.androidSdkVersion?.let { put("androidSdkVersion", it) }
+                        }
                     }
                 }
-            }
-
-            val resp = client.post("https://www.youtube.com/youtubei/v1/player") {
-                contentType(ContentType.Application.Json)
-                setBody(payload.toString())
-                header("X-YouTube-Client-Name", "1")
-                header("X-YouTube-Client-Version", "2.20240901.00.00")
-                header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
-            }
-
-            if (!resp.status.isSuccess()) return null
-            val root = json.parseToJsonElement(resp.bodyAsText()).jsonObject
-            val desc = root["videoDetails"]?.jsonObject?.get("shortDescription")?.jsonPrimitive?.contentOrNull.orEmpty()
-            if (desc.isBlank()) return null
+                val resp = client.post("https://www.youtube.com/youtubei/v1/player") {
+                    contentType(ContentType.Application.Json)
+                    setBody(payload.toString())
+                    header("X-YouTube-Client-Name", cfg.clientId)
+                    header("X-YouTube-Client-Version", cfg.version)
+                    header("User-Agent", cfg.ua)
+                }
+                if (!resp.status.isSuccess()) return@runCatching ""
+                val root = json.parseToJsonElement(resp.bodyAsText()).jsonObject
+                root["videoDetails"]?.jsonObject?.get("shortDescription")?.jsonPrimitive?.contentOrNull.orEmpty()
+            }.getOrDefault("")
+            if (desc.isBlank()) continue
 
             val rawLines = extractLyricsFromDescription(desc)
-            if (rawLines.size < 4) return null
+            if (rawLines.size < 4) continue
 
             // Check if description actually contains real timestamps on >= 4 lines
             val timestampRe = Regex("""^\[?(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]?\s+(.+)$""")
@@ -535,10 +826,9 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
             }
 
             // Plain description lyrics — keep timeMs = -1L and synced = false (never invent timestamps)
-            DescriptionLyricsResult(rawLines.map { LyricsLine(timeMs = -1L, text = it) }, synced = false)
-        } catch (_: Exception) {
-            null
+            return DescriptionLyricsResult(rawLines.map { LyricsLine(timeMs = -1L, text = it) }, synced = false)
         }
+        return null
     }
 
     internal fun extractLyricsFromDescription(description: String): List<String> {
@@ -568,19 +858,26 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
         return emptyList()
     }
 
-    private suspend fun fetchAndParseCaptions(captionUrl: String): List<LyricsLine> {
+    private suspend fun fetchAndParseCaptions(captionUrl: String, userAgent: String? = null): List<LyricsLine> {
         val candidateUrls = buildList {
             if (captionUrl.contains("fmt=")) {
                 add(captionUrl)
             } else {
                 val sep = if (captionUrl.contains("?")) "&" else "?"
-                add("${captionUrl}${sep}fmt=json3")
                 add(captionUrl)
+                add("${captionUrl}${sep}fmt=srv3")
+                add("${captionUrl}${sep}fmt=json3")
                 add("${captionUrl}${sep}fmt=vtt")
             }
-        }
+        }.distinct()
         for (url in candidateUrls) {
-            val resp = runCatching { client.get(url) }.getOrNull() ?: continue
+            val resp = runCatching {
+                client.get(url) {
+                    if (!userAgent.isNullOrBlank()) {
+                        header("User-Agent", userAgent)
+                    }
+                }
+            }.getOrNull() ?: continue
             if (!resp.status.isSuccess()) continue
             val text = resp.bodyAsText()
             if (text.isBlank()) continue
@@ -779,7 +1076,11 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
 
     private fun cleanCaptionLine(raw: String): String {
         var s = raw.replace("\n", " ").trim()
-        val noiseTags = listOf("[موسيقى]", "[Music]", "[موسيقي]", "♪", "♫", "[Applause]", "[تصفيق]", "(Music)", "(موسيقى)")
+        val noiseTags = listOf(
+            "[موسيقى]", "[Music]", "[موسيقي]", "[Music playing]", "[Singing]",
+            "[RINGING SOUND]", "[♪♪♪]", "♪", "♫", "[Applause]", "[تصفيق]",
+            "(Music)", "(موسيقى)", "[音乐开始播放]", "[음악]", "[Cheering]",
+        )
         for (noise in noiseTags) {
             s = s.replace(noise, "", ignoreCase = true)
         }
@@ -831,5 +1132,11 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
 
     fun close() {
         client.close()
+    }
+
+    companion object {
+        private const val ANDROID_CLIENT_UA = "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
+        private const val ANDROID_MUSIC_UA = "com.google.android.apps.youtube.music/7.27.52 (Linux; U; Android 14; en_US) gzip"
+        private const val WEB_CLIENT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
     }
 }

@@ -784,12 +784,16 @@ def _probe_candidate_playable(info: Dict[str, Any]) -> bool:
         }
         headers.setdefault("Accept", "*/*")
         if ".m3u8" not in url:
-            headers["Range"] = "bytes=0-511"
+            headers["Range"] = "bytes=0-4095"
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=4) as resp:
-            return 200 <= getattr(resp, "status", 200) < 400
+        with urllib.request.urlopen(req, timeout=5) as resp:
+            status = getattr(resp, "status", 200)
+            if not (200 <= status < 400):
+                return False
+            sample = resp.read(64)
+            return len(sample) > 0
     except urllib.error.HTTPError as he:
-        if he.code in (400, 403, 410):
+        if he.code in (400, 403, 404, 410):
             logger.info("Probe rejected client stream with HTTP %s", he.code)
             return False
         return True
@@ -983,6 +987,7 @@ def _execute_extraction(request_json: str, is_resolve: bool) -> str:
         if not raw_formats and info_sanitized.get("url"):
             raw_formats = [info_sanitized]
 
+        # Re-rank formats deterministically with m4a/mp4 direct audio prioritized and remove DRM/empty
         media_dto = _normalize_media(info_sanitized, source_url, raw_formats)
 
         response_payload = {
@@ -1056,7 +1061,7 @@ def extract_subtitles_json(video_url: str) -> str:
 
     tracks = []
     last_error = None
-    for client in ("visionos", "default", "ios", "web", "tv"):
+    for client in ("android", "visionos", "default", "ios", "web", "tv"):
         attempt_opts = dict(base_opts)
         if client != "default":
             attempt_opts["extractor_args"] = {"youtube": {"player_client": [client]}}

@@ -63,27 +63,40 @@ class SmartRecommendationEngine(
         }
 
         val currentUri = currentTrack.uri
-        val normCurrentArtist = SearchNormalization.normalize(currentTrack.artist)
+        val (parsedCurrentArtist, parsedCurrentTitle) = splitArtistAndTitle(currentTrack.artist, currentTrack.title)
+        val normCurrentArtist = normalizeArtistKey(parsedCurrentArtist)
+        val normCurrentTitle = normalizeSongKey(parsedCurrentTitle)
         val normCurrentAlbum = SearchNormalization.normalize(currentTrack.album)
-        val currentKeywords = extractVibeKeywords(currentTrack.title)
+        val currentIsArabic = isArabicText(parsedCurrentTitle) || isArabicText(parsedCurrentArtist)
+        val currentKeywords = extractVibeKeywords("${currentTrack.title} ${currentTrack.album}")
         val historyIndexMap = historyUris.mapIndexed { index, uri -> uri to index }.toMap()
 
         val otherTracks = allTracks.filter { it.uri != currentUri }
         if (otherTracks.isEmpty()) return@withContext emptyList()
 
-        val scoredTracks = otherTracks.map { track ->
-            var score = 0f
-            val normTrackArtist = SearchNormalization.normalize(track.artist)
-            val normTrackAlbum = SearchNormalization.normalize(track.album)
+        val scoredTracks = otherTracks.mapNotNull { track ->
+            val (tArtist, tTitle) = splitArtistAndTitle(track.artist, track.title)
+            val normTrackArtist = normalizeArtistKey(tArtist)
+            val normTrackTitle = normalizeSongKey(tTitle)
+            // Exclude duplicate uploads / identical song versions of the seed track
+            if (normCurrentTitle.isNotBlank() && normTrackTitle == normCurrentTitle &&
+                (normCurrentArtist.isBlank() || normTrackArtist == normCurrentArtist)
+            ) {
+                return@mapNotNull null
+            }
 
-            // 1. Artist Affinity (Highest weight, normalized for Arabic & Latin)
+            var score = 0f
+            val normTrackAlbum = SearchNormalization.normalize(track.album)
+            val trackIsArabic = isArabicText(tTitle) || isArabicText(tArtist)
+
+            // 1. Artist Affinity (Highest weight, normalized for Arabic & Latin & Topic/VEVO suffixes)
             if (normCurrentArtist.isNotBlank() && normTrackArtist.isNotBlank() &&
                 normCurrentArtist != "unknown" && !normCurrentArtist.contains("unknown")
             ) {
                 if (normTrackArtist == normCurrentArtist) {
-                    score += 50f
+                    score += 48f
                 } else if (normTrackArtist.contains(normCurrentArtist) || normCurrentArtist.contains(normTrackArtist)) {
-                    score += 30f
+                    score += 28f
                 }
             }
 
@@ -91,62 +104,72 @@ class SmartRecommendationEngine(
             if (normCurrentAlbum.isNotBlank() && normTrackAlbum == normCurrentAlbum &&
                 normCurrentAlbum != "unknown" && !normCurrentAlbum.contains("unknown")
             ) {
-                score += 20f
+                score += 18f
             }
 
-            // 3. Vibe / Keyword Acoustic Match ("remix", "acoustic", "live", "ريمكس", etc.)
-            val trackKeywords = extractVibeKeywords(track.title)
-            val sharedKeywords = currentKeywords.intersect(trackKeywords)
-            score += sharedKeywords.size * 15f
+            // 3. Language/Script cohesion (keeps Arabic with Arabic & English with English)
+            if (trackIsArabic == currentIsArabic) {
+                score += 10f
+            }
 
-            // 4. Duration similarity (+/- 35 seconds matches similar genre/track structure)
+            // 4. Vibe / Keyword Acoustic Match ("remix", "acoustic", "live", "ريمكس", etc.)
+            val trackKeywords = extractVibeKeywords("${track.title} ${track.album}")
+            val sharedKeywords = currentKeywords.intersect(trackKeywords)
+            score += sharedKeywords.size * 14f
+
+            // 5. Duration similarity (+/- 35 seconds matches similar genre/track structure)
             if (currentTrack.durationMs > 0 && track.durationMs > 0) {
                 val durationDiffSec = abs(currentTrack.durationMs - track.durationMs) / 1000
                 if (durationDiffSec < 35) {
                     score += 8f
+                } else if (durationDiffSec > 180) {
+                    score -= 6f
                 }
             }
 
-            // 5. Listening History Affinity (tracks listened to in close temporal sessions)
+            // 6. Listening History Affinity (tracks listened to in close temporal sessions)
             val historyIdx = historyIndexMap[track.uri]
             val currentHistoryIdx = historyIndexMap[currentUri]
             if (historyIdx != null && currentHistoryIdx != null) {
                 val distance = abs(historyIdx - currentHistoryIdx)
                 if (distance in 1..4) {
-                    score += 16f
-                } else if (distance in 5..10) {
-                    score += 8f
+                    score += 18f
+                } else if (distance in 5..12) {
+                    score += 9f
                 }
+            } else if (historyIdx != null && historyIdx < 20) {
+                score += 4f
             }
 
-            // 6. User Favorite bonus
+            // 7. User Favorite bonus
             if (track.uri in favorites) {
-                score += 6f
+                score += 8f
             }
 
-            track to score
+            Triple(track, normTrackArtist, "$normTrackArtist|$normTrackTitle") to score
         }
 
-        val matching = scoredTracks.filter { it.second > 0f }
+        // Deduplicate identical normalized songs keeping highest-scored version, then interleave by artist
+        val deduped = scoredTracks
+            .filter { it.second > 0f }
             .sortedByDescending { it.second }
-            .map { it.first }
+            .distinctBy { it.first.third }
 
-        if (matching.size >= limit) {
-            matching.take(limit)
+        val diversified = interleaveByArtist(deduped.map { it.first.first to it.first.second }, maxConsecutiveSameArtist = 2)
+
+        if (diversified.size >= limit) {
+            diversified.take(limit)
         } else {
-            // Intelligent fallback blending: matching tracks first, then fill remainder with
-            // listening history / favorites / diverse randomized tracks instead of static array head
-            val matchedSet = matching.map { it.uri }.toSet()
-            val remainingNeeded = limit - matching.size
-
+            val matchedSet = diversified.map { it.uri }.toSet()
+            val remainingNeeded = limit - diversified.size
             val pool = otherTracks.filter { it.uri !in matchedSet }
             val prioritizedPool = pool.sortedWith(
-                compareByDescending<Track> { it.uri in favorites }
+                compareByDescending<Track> { (isArabicText(it.title) || isArabicText(it.artist)) == currentIsArabic }
+                    .thenByDescending { it.uri in favorites }
                     .thenByDescending { historyIndexMap.containsKey(it.uri) }
             )
-
             val filler = prioritizedPool.take(remainingNeeded * 3).shuffled().take(remainingNeeded)
-            matching + filler
+            diversified + filler
         }
     }
 
@@ -192,9 +215,10 @@ class SmartRecommendationEngine(
         // 1. Identify video ID from URI or metadata
         var videoId = extractYouTubeVideoId(currentTrack.uri)
 
-        // 2. If not directly identifiable (e.g. local file), perform fast lookup for top match
+        // 2. If not directly identifiable (e.g. local file), perform fast lookup for best music match
         if (videoId.isNullOrBlank()) {
-            val query = listOf(currentTrack.artist, currentTrack.title)
+            val (parsedArtist, parsedTitle) = splitArtistAndTitle(currentTrack.artist, currentTrack.title)
+            val query = listOf(parsedArtist, parsedTitle)
                 .filter { it.isNotBlank() && !it.contains("unknown", ignoreCase = true) }
                 .joinToString(" ")
                 .trim()
@@ -202,20 +226,41 @@ class SmartRecommendationEngine(
             if (query.isNotBlank()) {
                 val searchResult = catalog.search(query)
                 if (searchResult is ProviderResult.Success && searchResult.data.isNotEmpty()) {
-                    videoId = searchResult.data.first().id
+                    val normExpectedTitle = normalizeSongKey(parsedTitle)
+                    val bestSeed = searchResult.data
+                        .filter { isMusicSongCandidate(it.title, it.durationMs) }
+                        .maxByOrNull { cand ->
+                            val titleSim = SearchNormalization.matchRatio(normalizeSongKey(cand.title), normExpectedTitle)
+                            val durBonus = if (currentTrack.durationMs > 0L && cand.durationMs > 0L &&
+                                abs(currentTrack.durationMs - cand.durationMs) < 35_000L
+                            ) 0.3f else 0f
+                            titleSim + durBonus
+                        }
+                        ?: searchResult.data.firstOrNull()
+                    videoId = bestSeed?.id
                 }
             }
         }
 
         val resolvedVideoId = videoId?.takeIf { it.isNotBlank() } ?: return emptyList()
 
-        // 3. Query native YouTube "Watch Next" algorithm
+        // 3. Query native YouTube "Watch Next" algorithm, filter non-music, dedupe & diversify artists
         val nextResult = catalog.fetchWatchNext(resolvedVideoId)
         if (nextResult is ProviderResult.Success && nextResult.data.isNotEmpty()) {
-            val filtered = nextResult.data.filter { it.id != resolvedVideoId }
+            val normSeedTitle = normalizeSongKey(splitArtistAndTitle(currentTrack.artist, currentTrack.title).second)
+            val filtered = nextResult.data.filter {
+                it.id != resolvedVideoId &&
+                    isMusicSongCandidate(it.title, it.durationMs) &&
+                    (normSeedTitle.isBlank() || normalizeSongKey(it.title) != normSeedTitle)
+            }
             val merged = UnifiedTrackMerger.merge(filtered)
+                .distinctBy { normalizeSongKey(it.title) }
             if (merged.isNotEmpty()) {
-                return merged.take(limit)
+                val interleaved = interleaveByArtist(
+                    merged.map { it to normalizeArtistKey(it.artist) },
+                    maxConsecutiveSameArtist = 1,
+                )
+                return interleaved.take(limit)
             }
         }
 
@@ -330,5 +375,94 @@ class SmartRecommendationEngine(
             if (normalized.contains(tag)) keywords.add(tag)
         }
         return keywords
+    }
+
+    companion object {
+        private val NON_MUSIC_MARKERS = listOf(
+            "podcast", "audiobook", "full book", "lecture", "episode",
+            "reaction", "interview", "tutorial", "review", "trailer",
+            "#shorts", "behind the scenes", "making of", "karaoke",
+            "1 hour", "2 hours", "compilation", "full album", "top 10",
+            "بودكاست", "كتاب صوتي", "حلقة كاملة", "محاضرة", "رد فعل",
+            "مقابلة", "شرح", "تحدي", "تلاوة", "كاريوكي",
+        )
+
+        private val TITLE_NOISE_REGEX = Regex(
+            """\s*[\(\[](?:official\s*(?:music\s*)?(?:video|audio|lyric(?:s)?(?:\s*video)?|hd|4k|mv)|lyrics?|visualizer|hd|4k|hq|audio|video|full\s*audio|كلمات|فيديو\s*كليب|اغنية|أغنية|النسخة\s*الأصلية|نسخة\s*اصلية|حصرياً|حصريا)[\)\]]\s*""",
+            RegexOption.IGNORE_CASE,
+        )
+
+        fun isMusicSongCandidate(title: String, durationMs: Long): Boolean {
+            if (durationMs > 12 * 60_000L || (durationMs in 1L..29_999L)) return false
+            val lower = title.lowercase()
+            return NON_MUSIC_MARKERS.none { lower.contains(it) }
+        }
+
+        fun normalizeArtistKey(rawArtist: String): String {
+            var s = rawArtist.trim()
+                .replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("""\bVEVO\b""", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("""\bOfficial\b""", RegexOption.IGNORE_CASE), "")
+                .trim()
+            if (s.equals("<unknown>", true) || s.equals("unknown", true) || s.equals("unknown artist", true)) {
+                return ""
+            }
+            // Take primary artist before feat./ft./&/, for clustering
+            s = s.split(Regex("""\s+(?:feat\.?|ft\.?|x|with)\s+|\s*[,&]\s*""", RegexOption.IGNORE_CASE))
+                .firstOrNull().orEmpty()
+            return SearchNormalization.normalize(s)
+        }
+
+        fun normalizeSongKey(rawTitle: String): String {
+            var cleaned = TITLE_NOISE_REGEX.replace(rawTitle, " ")
+            cleaned = cleaned.replace(Regex("""\|.*$"""), " ").trim()
+            return SearchNormalization.normalize(cleaned)
+        }
+
+        fun splitArtistAndTitle(rawArtist: String, rawTitle: String): Pair<String, String> {
+            val cleanArtist = rawArtist.trim().takeUnless {
+                it.isBlank() || it.equals("unknown", true) || it.equals("<unknown>", true) || it.equals("unknown artist", true)
+            }
+            if (cleanArtist != null) return cleanArtist to rawTitle.trim()
+            if (rawTitle.contains(" - ")) {
+                val parts = rawTitle.split(" - ", limit = 2)
+                return parts[0].trim() to parts[1].trim()
+            }
+            return "" to rawTitle.trim()
+        }
+
+        fun isArabicText(text: String): Boolean = text.any { it in '\u0600'..'\u06FF' }
+
+        /**
+         * Round-robin interleaving so consecutive tracks never cluster on the same artist
+         * unless only one artist remains in the pool.
+         */
+        fun <T> interleaveByArtist(
+            itemsWithArtist: List<Pair<T, String>>,
+            maxConsecutiveSameArtist: Int = 1,
+        ): List<T> {
+            if (itemsWithArtist.size <= 2) return itemsWithArtist.map { it.first }
+            val remaining = itemsWithArtist.toMutableList()
+            val result = mutableListOf<T>()
+            var lastArtist = ""
+            var consecutive = 0
+
+            while (remaining.isNotEmpty()) {
+                val pickIdx = if (consecutive >= maxConsecutiveSameArtist && lastArtist.isNotBlank()) {
+                    remaining.indexOfFirst { it.second != lastArtist }.takeIf { it >= 0 } ?: 0
+                } else {
+                    0
+                }
+                val (item, artist) = remaining.removeAt(pickIdx)
+                result.add(item)
+                if (artist.isNotBlank() && artist == lastArtist) {
+                    consecutive++
+                } else {
+                    lastArtist = artist
+                    consecutive = 1
+                }
+            }
+            return result
+        }
     }
 }

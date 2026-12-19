@@ -510,6 +510,7 @@ fun LastWavePlayerHost(
                             ModernLyricsView(
                                 lyricsState = lyricsState,
                                 positionMs = positionMs,
+                                isPlaying = playbackState.isPlaying,
                                 lyricsClock = lyricsClock,
                                 lyricsStyle = uiPrefs.lyricsStyle,
                                 fontScale = uiPrefs.lyricsFontScale,
@@ -1261,6 +1262,7 @@ fun AppleMusicQualityBadge(
 fun ModernLyricsView(
     lyricsState: LyricsUiState,
     positionMs: Long,
+    isPlaying: Boolean = true,
     lyricsClock: dev.auralis.studio.lyrics.LyricsClock? = null,
     lyricsStyle: LastWaveLyricsStyle,
     fontScale: Float,
@@ -1387,7 +1389,7 @@ fun ModernLyricsView(
                 }
                 val smoothPositionMs = dev.auralis.studio.ui.experience.shared.rememberSmoothLyricsPositionMs(
                     positionMs = positionMs,
-                    isSynced = syncedLyrics.synced,
+                    isSynced = isPlaying && syncedLyrics.synced,
                     lyricsClock = lyricsClock,
                     trackKey = syncedLyrics.source to syncedLyrics.lines.size,
                 )

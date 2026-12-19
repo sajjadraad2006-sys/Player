@@ -190,16 +190,18 @@ fun ThinCapsuleSeekbar(
         label = "thinCapsuleHeight",
     )
 
-    val pulseTransition = rememberInfiniteTransition(label = "thinCapsulePulse")
-    val pulsePhase by pulseTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1800, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "thinCapsulePulsePhase",
-    )
+    val pulsePhase = if (isPlaying && beatPulseStrength > 0f) {
+        val pulseTransition = rememberInfiniteTransition(label = "thinCapsulePulse")
+        pulseTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1800, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "thinCapsulePulsePhase",
+        ).value
+    } else 0f
 
     Canvas(
         modifier = modifier
@@ -408,16 +410,18 @@ fun LiquidWaveformSeekbar(
         listOf(secondary.shiftTonal(0.16f, 0.85f).copy(alpha = 0.56f), secondary.shiftTonal(-0.08f, 1.15f).copy(alpha = 0.38f))
     }
 
-    val phaseTransition = rememberInfiniteTransition(label = "liquidWavePhase")
-    val phase by phaseTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "liquidPhase",
-    )
+    val phase = if (isPlaying && !dragging) {
+        val phaseTransition = rememberInfiniteTransition(label = "liquidWavePhase")
+        phaseTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 3000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "liquidPhase",
+        ).value
+    } else 0f
 
     val ampScale by animateFloatAsState(
         targetValue = if (isPlaying && !dragging) 1f else 0f,
@@ -650,16 +654,18 @@ fun AudioBarsSeekbar(
     var dragFraction by remember { mutableFloatStateOf(progress.coerceIn(0f, 1f)) }
     val shown = if (dragging) dragFraction else progress.coerceIn(0f, 1f)
 
-    val phaseTransition = rememberInfiniteTransition(label = "audioBars")
-    val phase by phaseTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1600, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "audioBarsPhase",
-    )
+    val phase = if (isPlaying) {
+        val phaseTransition = rememberInfiniteTransition(label = "audioBars")
+        phaseTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 1600, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "audioBarsPhase",
+        ).value
+    } else 0f
     val motionWeight by animateFloatAsState(
         targetValue = if (isPlaying) 1f else 0.15f,
         animationSpec = tween(250),
@@ -789,16 +795,18 @@ fun OceanSeekbar(
     val ampDp by animateDpAsState(if (dragging || !isPlaying) 0.dp else 3.dp, tween(200), label = "oceanAmp")
     val scrubberH by animateDpAsState(if (dragging) 20.dp else 14.dp, tween(150), label = "oceanThumbH")
 
-    val infiniteTransition = rememberInfiniteTransition(label = "oceanWave")
-    val waveShift by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2f * PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "oceanWaveShift",
-    )
+    val waveShift = if (isPlaying && !dragging) {
+        val infiniteTransition = rememberInfiniteTransition(label = "oceanWave")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2f * PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "oceanWaveShift",
+        ).value
+    } else 0f
 
     val wavePath = remember { Path() }
 

@@ -30,6 +30,7 @@ class AppContainer(context: Context) {
     val settings    = SettingsRepository(context)
     val library     = MediaStoreMusicRepository(context)
     val safLibrary  = SafMusicRepository(context)
+    val playlistOnlineTracks = dev.auralis.studio.library.PlaylistOnlineTrackStore(context)
     val pcmAudioTap = PcmAudioTap()
     val audiusProvider = AudiusClient(BuildConfig.AUDIUS_API_KEY)
     val jamendoProvider = JamendoClient(BuildConfig.JAMENDO_CLIENT_ID)

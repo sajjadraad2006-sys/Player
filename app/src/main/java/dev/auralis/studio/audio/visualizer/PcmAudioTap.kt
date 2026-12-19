@@ -13,6 +13,12 @@ class PcmAudioTap(capacity: Int = 8192) {
         private set
     @Volatile var sampleRateHz: Int = 48_000
         private set
+    @Volatile var active: Boolean = false
+        private set
+
+    fun setActive(enabled: Boolean) {
+        active = enabled
+    }
 
     fun configure(sampleRateHz: Int) {
         this.sampleRateHz = sampleRateHz.coerceAtLeast(1)

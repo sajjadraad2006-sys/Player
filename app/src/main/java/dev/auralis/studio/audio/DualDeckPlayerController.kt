@@ -116,13 +116,24 @@ class DualDeckPlayerController(
         durationMs: Long,
         isPlaying: Boolean,
     ) {
+        val safePos = positionMs.coerceAtLeast(0L)
+        val safeDur = durationMs.coerceAtLeast(0L)
+        val current = _dualDeckState.value
+        val metadataChanged = current.deckATitle != title ||
+            current.deckAArtist != artist ||
+            current.deckAArtworkUri != artworkUri ||
+            current.deckADurationMs != safeDur ||
+            current.deckAPlaying != isPlaying
+        if (!metadataChanged && current.deckAPositionMs == safePos) return
+        // Avoid pushing 4 Hz position-only updates into all ExperienceRoot collectors while Deck B is unused.
+        if (!metadataChanged && current.deckBTrack == null && !current.deckBPlaying) return
         _dualDeckState.update {
             it.copy(
                 deckATitle = title,
                 deckAArtist = artist,
                 deckAArtworkUri = artworkUri,
-                deckAPositionMs = positionMs.coerceAtLeast(0L),
-                deckADurationMs = durationMs.coerceAtLeast(0L),
+                deckAPositionMs = safePos,
+                deckADurationMs = safeDur,
                 deckAPlaying = isPlaying,
             )
         }

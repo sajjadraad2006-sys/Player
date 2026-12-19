@@ -143,6 +143,7 @@ fun LastWavePlaylistsScreen(
     currentTrackUri: String?,
     isScanning: Boolean,
     observePlaylistTracks: (Long) -> Flow<List<String>>,
+    savedOnlineTracks: Map<String, Track> = emptyMap(),
     onCreatePlaylist: (String) -> Unit,
     onDeletePlaylist: (PlaylistEntity) -> Unit,
     onRemovePlaylistTrack: (Long, String) -> Unit,
@@ -516,8 +517,8 @@ fun LastWavePlaylistsScreen(
     selectedPlaylistDetail?.let { pl ->
         val trackUris by observePlaylistTracks(pl.id).collectAsStateWithLifecycle(initialValue = emptyList())
         val trackByUri = remember(tracks) { tracks.associateBy { it.uri } }
-        val resolvedTracks = remember(trackUris, trackByUri) {
-            trackUris.mapNotNull { trackByUri[it] }
+        val resolvedTracks = remember(trackUris, trackByUri, savedOnlineTracks) {
+            trackUris.mapNotNull { trackByUri[it] ?: savedOnlineTracks[it] }
         }
         UserPlaylistDetailSheet(
             playlist = pl,

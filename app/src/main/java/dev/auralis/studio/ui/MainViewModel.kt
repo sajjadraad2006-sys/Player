@@ -201,6 +201,116 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val playlists = dao.observePlaylists()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** Persisted online track metadata mapped by URI so playlists show online + offline songs together. */
+    val savedOnlinePlaylistTracks: StateFlow<Map<String, Track>> = container.playlistOnlineTracks.metadata
+        .map { metaMap -> metaMap.mapValues { (_, meta) -> meta.toTrack() } }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, container.playlistOnlineTracks.snapshot().mapValues { it.value.toTrack() })
+
+    fun resolvePlaylistTracks(
+        uris: List<String>,
+        localTracks: List<Track>,
+        onlineMap: Map<String, Track>,
+    ): List<Track> {
+        if (uris.isEmpty()) return emptyList()
+        val localByUri = localTracks.associateBy { it.uri }
+        return uris.mapNotNull { uri ->
+            localByUri[uri]
+                ?: onlineMap[uri]
+                ?: resolvedOnlineTracks[uri]
+                ?: if (dev.auralis.studio.library.isOnlinePlaylistUri(uri)) {
+                    dev.auralis.studio.library.SavedPlaylistTrackMeta(
+                        uri = uri,
+                        title = dev.auralis.studio.library.extractYouTubeVideoId(uri)?.let { "YouTube ($it)" }
+                            ?: uri.substringAfterLast('/').substringBefore('?').ifBlank { uri },
+                        artist = if (dev.auralis.studio.library.isYouTubeWatchUri(uri)) "YouTube" else "Online",
+                    ).toTrack()
+                } else null
+        }
+    }
+
+    // ── GitHub Auto-Update Checker ──────────────────────────────────────────
+    private val updateChecker = dev.auralis.studio.core.update.GitHubUpdateChecker()
+    private val _availableUpdate = MutableStateFlow<dev.auralis.studio.core.update.AppUpdateInfo?>(null)
+    val availableUpdate: StateFlow<dev.auralis.studio.core.update.AppUpdateInfo?> = _availableUpdate.asStateFlow()
+    private val _isCheckingForUpdate = MutableStateFlow(false)
+    val isCheckingForUpdate: StateFlow<Boolean> = _isCheckingForUpdate.asStateFlow()
+    private val _updateStatusMessage = MutableStateFlow<String?>(null)
+    val updateStatusMessage: StateFlow<String?> = _updateStatusMessage.asStateFlow()
+    val autoCheckUpdates: StateFlow<Boolean> = container.settings.autoCheckUpdates
+        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        viewModelScope.launch { container.settings.setAutoCheckUpdates(enabled) }
+    }
+
+    fun dismissUpdate() {
+        _availableUpdate.value = null
+    }
+
+    fun skipUpdateVersion(tagName: String) {
+        _availableUpdate.value = null
+        viewModelScope.launch { container.settings.setSkippedUpdateVersion(tagName) }
+    }
+
+    fun clearUpdateStatusMessage() {
+        _updateStatusMessage.value = null
+    }
+
+    fun checkForUpdates(manual: Boolean = false) {
+        if (_isCheckingForUpdate.value) return
+        viewModelScope.launch {
+            if (!manual) {
+                val enabled = container.settings.autoCheckUpdates.first()
+                if (!enabled) return@launch
+                val lastCheck = container.settings.lastUpdateCheckMs.first()
+                val now = System.currentTimeMillis()
+                if (now - lastCheck < dev.auralis.studio.core.update.GitHubUpdateChecker.AUTO_CHECK_INTERVAL_MS) {
+                    return@launch
+                }
+            }
+            if (!container.networkMonitor.currentOnline) {
+                if (manual) {
+                    _updateStatusMessage.value = appContext.getString(R.string.update_check_failed, "Offline")
+                }
+                return@launch
+            }
+            _isCheckingForUpdate.value = true
+            try {
+                val result = updateChecker.checkLatestRelease(dev.auralis.studio.BuildConfig.VERSION_NAME)
+                container.settings.setLastUpdateCheckMs(System.currentTimeMillis())
+                when (result) {
+                    is dev.auralis.studio.core.update.UpdateCheckResult.UpdateAvailable -> {
+                        val skipped = container.settings.skippedUpdateVersion.first()
+                        if (manual || !skipped.equals(result.info.tagName, ignoreCase = true)) {
+                            _availableUpdate.value = result.info
+                        }
+                    }
+                    is dev.auralis.studio.core.update.UpdateCheckResult.UpToDate -> {
+                        if (manual) {
+                            _updateStatusMessage.value = appContext.getString(
+                                R.string.update_up_to_date,
+                                result.currentVersion,
+                            )
+                        }
+                    }
+                    is dev.auralis.studio.core.update.UpdateCheckResult.Error -> {
+                        if (manual) {
+                            _updateStatusMessage.value = appContext.getString(
+                                R.string.update_check_failed,
+                                result.message,
+                            )
+                        }
+                    }
+                }
+            } finally {
+                _isCheckingForUpdate.value = false
+            }
+        }
+    }
+
+    private val onlineSourceByStreamUri = ConcurrentHashMap<String, CanonicalRecording>()
+    private val retriedStreamIdentities = ConcurrentHashMap.newKeySet<String>()
     val audioConfig = MutableStateFlow(AudioConfig())
     val themeSettings = MutableStateFlow(ThemeSettings())
     val homeLayoutSettings = MutableStateFlow(HomeLayoutSettings())
@@ -253,6 +363,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _statsRevision = MutableStateFlow(0)
     private var lastListenTickAtMs = 0L
     private var lastTrackedUri: String? = null
+    private var pendingListenUri: String? = null
+    private var pendingListenDeltaMs = 0L
+    private var pendingListenTrack: Track? = null
+    private var lastDiscoveryAttemptMs = 0L
 
     private val _videoComments = MutableStateFlow<List<VideoCommentItem>>(emptyList())
     val videoComments: StateFlow<List<VideoCommentItem>> = _videoComments.asStateFlow()
@@ -745,28 +859,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     else -> state.playbackSpeed
                 }
                 lyricsClock.update(state.positionMs, state.isPlaying, effectiveSpeed)
-                if (_discoveryFeed.value.dailyMixes.isEmpty() && !_isLoadingDiscovery.value) {
+                val nowMs = System.currentTimeMillis()
+                if (_discoveryFeed.value.dailyMixes.isEmpty() &&
+                    !_isLoadingDiscovery.value &&
+                    nowMs - lastDiscoveryAttemptMs >= 120_000L
+                ) {
+                    lastDiscoveryAttemptMs = nowMs
                     refreshDiscoveryFeed(includeOnline = true)
                 }
 
                 val currentUri = state.currentMediaItem?.mediaId
-                val nowMs = System.currentTimeMillis()
                 if (state.isPlaying && !currentUri.isNullOrBlank()) {
                     if (lastTrackedUri == currentUri && lastListenTickAtMs > 0L) {
                         val delta = (nowMs - lastListenTickAtMs).coerceIn(0L, 15_000L)
                         if (delta >= 4_000L) {
                             lastListenTickAtMs = nowMs
-                            val activeTrack = currentPlayingTrack.value
-                            viewModelScope.launch {
-                                statsEngine.addListenDuration(currentUri, delta, activeTrack, nowMs)
-                                _statsRevision.value += 1
+                            pendingListenUri = currentUri
+                            pendingListenTrack = activeTrack
+                            pendingListenDeltaMs += delta
+                            if (pendingListenDeltaMs >= 30_000L) {
+                                flushPendingListenDuration(nowMs)
                             }
                         }
                     } else {
+                        if (pendingListenDeltaMs > 0L && pendingListenUri != currentUri) {
+                            flushPendingListenDuration(nowMs)
+                        }
                         lastTrackedUri = currentUri
                         lastListenTickAtMs = nowMs
+                        pendingListenUri = currentUri
+                        pendingListenTrack = activeTrack
                     }
                 } else {
+                    if (pendingListenDeltaMs > 0L) {
+                        flushPendingListenDuration(nowMs)
+                    }
                     lastListenTickAtMs = 0L
                 }
 
@@ -829,6 +956,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         refreshLibrary()
                     }
                 }
+        }
+        // Automatically refresh expired / HTTP 403 YouTube streams instead of showing "Source error"
+        playback.onPlayerErrorCallback = { error, failedUri, failedPosMs ->
+            val rec = failedUri?.let { onlineSourceByStreamUri[it] }
+            val retryKey = rec?.recordingIdentity ?: failedUri.orEmpty()
+            val isRecoverable = rec != null &&
+                retryKey.isNotBlank() &&
+                (error.errorCodeName.contains("BAD_HTTP_STATUS") ||
+                    error.errorCodeName.contains("IO_UNSPECIFIED") ||
+                    error.errorCodeName.contains("PARSING_CONTAINER") ||
+                    error.errorCodeName.contains("NETWORK_CONNECTION")) &&
+                retriedStreamIdentities.add(retryKey)
+
+            if (isRecoverable && rec != null) {
+                val ytSource = rec.sources.firstOrNull { it.provider.equals("youtube", true) } as? OnlineRecordingSource
+                val watchUrl = ytSource?.originalTrack?.sourceUrl?.takeIf { it.isNotBlank() }
+                    ?: ytSource?.providerTrackId?.takeIf { it.isNotBlank() }?.let { "https://www.youtube.com/watch?v=$it" }
+                viewModelScope.launch {
+                    Log.w("MainViewModel", "Playback error (${error.errorCodeName}) for ${rec.title}; invalidating cache and retrying")
+                    container.mediaResolver.invalidate(watchUrl, ytSource?.providerTrackId)
+                    val fresh = withContext(Dispatchers.IO) { resolveOnlineTrackStream(rec) }
+                    if (fresh != null) {
+                        resolvedOnlineTracks[fresh.uri] = fresh
+                        onlineSourceByStreamUri[fresh.uri] = rec
+                        currentPlayingOnlineTrack.value = fresh
+                        playback.play(fresh, listOf(fresh), notifySessionReset = false, startPositionMs = failedPosMs)
+                    } else {
+                        retriedStreamIdentities.remove(retryKey)
+                        Toast.makeText(appContext, "Unable to refresh stream for ${rec.title}", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                true
+            } else {
+                false
+            }
+        }
+        // Quietly check GitHub releases on launch (respects autoCheckUpdates & 6h cooldown)
+        viewModelScope.launch {
+            delay(2_500L)
+            checkForUpdates(manual = false)
         }
     }
 
@@ -1008,10 +1175,74 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playTrack(track: Track, queue: List<Track> = listOf(track)) {
+        val effectiveQueue = queue.ifEmpty { listOf(track) }
+        val hasOnlinePlaceholder = effectiveQueue.any { dev.auralis.studio.library.isOnlinePlaceholderUri(it.uri) }
+        if (hasOnlinePlaceholder) {
+            val startIdx = effectiveQueue.indexOfFirst { it.uri == track.uri }.coerceAtLeast(0)
+            playMixedTrackList(effectiveQueue, startIndex = startIdx, shuffle = false)
+            return
+        }
         clearActivePlaylistSession()
         playOnlineJob?.cancel()
         currentPlayingOnlineTrack.value = null
-        playback.play(track, queue.ifEmpty { listOf(track) }, notifySessionReset = true)
+        playback.play(track, effectiveQueue, notifySessionReset = true)
+    }
+
+    private fun Track.toCanonicalForMixedQueue(): CanonicalRecording? {
+        if (dev.auralis.studio.library.isOnlinePlaceholderUri(uri)) {
+            return dev.auralis.studio.library.SavedPlaylistTrackMeta.fromTrack(this).toCanonicalRecording()
+        }
+        val localSource = LocalRecordingSource(
+            providerTrackId = uri,
+            localDatabaseId = id,
+            contentUri = uri,
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationMs,
+            artworkUrl = artworkUri.orEmpty(),
+            originalLocalTrack = this,
+        )
+        return CanonicalRecording(
+            identity = dev.auralis.studio.online.StructuredIdentity(
+                normalizedTitle = title.lowercase().trim(),
+                normalizedArtist = artist.lowercase().trim(),
+            ),
+            title = title,
+            artist = artist,
+            album = album,
+            durationMs = durationMs,
+            artworkUrl = artworkUri.orEmpty(),
+            sources = listOf(localSource),
+        )
+    }
+
+    private fun playMixedTrackList(
+        tracksList: List<Track>,
+        startIndex: Int = 0,
+        shuffle: Boolean = false,
+        playlistTitle: String = "Playlist",
+    ) {
+        if (tracksList.isEmpty()) return
+        val ordered = if (shuffle) tracksList.shuffled() else tracksList
+        val validIdx = if (shuffle) 0 else startIndex.coerceIn(ordered.indices)
+        val canonicalList = ordered.mapNotNull { it.toCanonicalForMixedQueue() }
+        if (canonicalList.isEmpty()) return
+        val safeIdx = validIdx.coerceIn(canonicalList.indices)
+        _activePlaylistSession.value = ActivePlaylistSession(
+            playlist = OnlinePlaylist(
+                id = "mixed_${System.currentTimeMillis()}",
+                title = playlistTitle,
+                author = "Lyrune",
+                trackCount = canonicalList.size,
+                artworkUrl = canonicalList[safeIdx].artworkUrl,
+                provider = "mixed",
+            ),
+            allTracks = canonicalList,
+            currentIndex = safeIdx,
+        )
+        _onlineUpNextQueue.value = canonicalList.drop(safeIdx + 1)
+        playOnlineTrack(canonicalList[safeIdx], clearPlaylistSession = false)
     }
 
     fun playOnlineTrack(unifiedTrack: CanonicalRecording, clearPlaylistSession: Boolean = true) {
@@ -1069,14 +1300,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             Toast.makeText(app, app.getString(R.string.loading_stream), Toast.LENGTH_SHORT).show()
 
             val trackToPlay = withContext(Dispatchers.IO) {
-                resolveOnlineTrackStream(unifiedTrack)
+                val first = resolveOnlineTrackStream(unifiedTrack)
+                if (first != null) {
+                    first
+                } else {
+                    // One fresh retry after evicting cached leases in case a previous URL became stale/403
+                    val ytSource = unifiedTrack.sources.firstOrNull { it.provider.equals("youtube", true) } as? OnlineRecordingSource
+                    val watchUrl = ytSource?.originalTrack?.sourceUrl?.takeIf { it.isNotBlank() }
+                        ?: ytSource?.providerTrackId?.takeIf { it.isNotBlank() }?.let { "https://www.youtube.com/watch?v=$it" }
+                    if (ytSource != null) {
+                        container.mediaResolver.invalidate(watchUrl, ytSource.providerTrackId)
+                        resolveOnlineTrackStream(unifiedTrack)
+                    } else null
+                }
             }
 
             if (queueCoordinator.sessionGeneration != capturedSessionGen) return@launch
 
             if (trackToPlay != null) {
+                retriedStreamIdentities.remove(unifiedTrack.recordingIdentity)
                 currentPlayingOnlineTrack.value?.let { playedOnlineHistory.addLast(it) }
                 resolvedOnlineTracks[trackToPlay.uri] = trackToPlay
+                onlineSourceByStreamUri[trackToPlay.uri] = unifiedTrack
                 currentPlayingOnlineTrack.value = trackToPlay
                 playback.play(trackToPlay, listOf(trackToPlay), notifySessionReset = false)
 
@@ -1143,6 +1388,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                     val streamHeaders = matchedRaw?.httpHeaders?.takeIf { it.isNotEmpty() }
                                         ?: resolvedMedia.lease?.headers.orEmpty()
                                     dev.auralis.studio.playback.LyruneDataSourceFactory.registerHeaders(streamUrl, streamHeaders)
+                                    onlineSourceByStreamUri[streamUrl] = unifiedTrack
                                     container.lyrics.registerYouTubeVideoId(
                                         trackUri = streamUrl,
                                         videoId = onlineTrack.id,
@@ -1254,12 +1500,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun flushPendingListenDuration(nowMs: Long = System.currentTimeMillis()) {
+        val uri = pendingListenUri
+        val delta = pendingListenDeltaMs
+        val track = pendingListenTrack
+        pendingListenDeltaMs = 0L
+        if (!uri.isNullOrBlank() && delta > 0L) {
+            viewModelScope.launch {
+                statsEngine.addListenDuration(uri, delta, track, nowMs)
+                _statsRevision.value += 1
+            }
+        }
+    }
+
     private fun onTrackTransitioned(track: Track?) {
+        if (pendingListenDeltaMs > 0L && pendingListenUri != track?.uri) {
+            flushPendingListenDuration()
+        }
         if (track != null) {
             lastResolvedTrackIdentity = null
             queueCoordinator.clearResolvedIdentity()
             lastTrackedUri = track.uri
             lastListenTickAtMs = System.currentTimeMillis()
+            pendingListenUri = track.uri
+            pendingListenTrack = track
             viewModelScope.launch {
                 statsEngine.recordPlayEvent(track, listenDurationMs = 0L)
                 _statsRevision.value += 1
@@ -2149,6 +2413,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addToPlaylist(playlistId: Long, trackUri: String) {
         viewModelScope.launch(Dispatchers.IO) {
+            // Preserve online metadata when saving any online/YouTube track into a playlist
+            if (dev.auralis.studio.library.isOnlinePlaylistUri(trackUri)) {
+                val trackObj = tracks.value.firstOrNull { it.uri == trackUri }
+                    ?: resolvedOnlineTracks[trackUri]
+                    ?: currentPlayingTrack.value?.takeIf { it.uri == trackUri }
+                    ?: savedOnlinePlaylistTracks.value[trackUri]
+                val meta = if (trackObj != null) {
+                    dev.auralis.studio.library.SavedPlaylistTrackMeta.fromTrack(trackObj)
+                } else {
+                    dev.auralis.studio.library.SavedPlaylistTrackMeta(
+                        uri = trackUri,
+                        title = dev.auralis.studio.library.extractYouTubeVideoId(trackUri)?.let { "YouTube ($it)" }
+                            ?: trackUri.substringAfterLast('/'),
+                        artist = if (dev.auralis.studio.library.isYouTubeWatchUri(trackUri)) "YouTube" else "Online",
+                        provider = if (dev.auralis.studio.library.isYouTubeWatchUri(trackUri)) "youtube" else "",
+                        providerTrackId = dev.auralis.studio.library.extractYouTubeVideoId(trackUri).orEmpty(),
+                    )
+                }
+                container.playlistOnlineTracks.putAll(listOf(meta))
+            }
             dao.insertPlaylistTrack(
                 PlaylistTrackEntity(playlistId, trackUri, dao.nextPlaylistPosition(playlistId)),
             )
@@ -2219,12 +2503,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun shuffleAll(tracksList: List<Track>) {
         if (tracksList.isEmpty()) return
+        if (tracksList.any { dev.auralis.studio.library.isOnlinePlaceholderUri(it.uri) }) {
+            playMixedTrackList(tracksList, startIndex = 0, shuffle = true)
+            return
+        }
         val shuffled = tracksList.shuffled()
         playback.play(shuffled.first(), shuffled)
     }
 
     fun playAll(tracksList: List<Track>) {
         if (tracksList.isEmpty()) return
+        if (tracksList.any { dev.auralis.studio.library.isOnlinePlaceholderUri(it.uri) }) {
+            playMixedTrackList(tracksList, startIndex = 0, shuffle = false)
+            return
+        }
         playback.play(tracksList.first(), tracksList)
     }
 
@@ -2292,14 +2584,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val target = allPlaylists.firstOrNull { it.id == playlistId }
         val uris = dao.observePlaylistTracks(playlistId).first()
         val trackByUri = tracks.value.associateBy { it.uri }
+        val onlineMetaMap = container.playlistOnlineTracks.snapshot()
         val entries = uris.map { uri ->
-            val t = trackByUri[uri]
+            val local = trackByUri[uri]
+            val onlineMeta = onlineMetaMap[uri]
+            val fallbackTrack = resolvedOnlineTracks[uri]
+            val ytId = onlineMeta?.providerTrackId?.takeIf { it.isNotBlank() }
+                ?: dev.auralis.studio.library.extractYouTubeVideoId(uri).orEmpty()
             PortableTrackEntry(
-                title = t?.title ?: uri.substringAfterLast('/'),
-                artist = t?.artist.orEmpty(),
-                album = t?.album.orEmpty(),
+                title = local?.title ?: onlineMeta?.title ?: fallbackTrack?.title ?: uri.substringAfterLast('/'),
+                artist = local?.artist ?: onlineMeta?.artist ?: fallbackTrack?.artist.orEmpty(),
+                album = local?.album ?: onlineMeta?.album ?: fallbackTrack?.album.orEmpty(),
                 uri = uri,
-                durationMs = t?.durationMs ?: 0L,
+                durationMs = local?.durationMs ?: onlineMeta?.durationMs ?: fallbackTrack?.durationMs ?: 0L,
+                artworkUrl = local?.artworkUri ?: onlineMeta?.artworkUrl ?: fallbackTrack?.artworkUri.orEmpty(),
+                provider = onlineMeta?.provider?.ifBlank { if (ytId.isNotBlank()) "youtube" else "" }
+                    ?: if (ytId.isNotBlank()) "youtube" else "",
+                providerTrackId = ytId,
             )
         }
         val bundle = ExternalPlaylistBundle(
@@ -2328,6 +2629,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun exportFullBackupJson(): String {
         val allPlaylists = playlists.value.ifEmpty { dao.observePlaylists().first() }
         val trackByUri = tracks.value.associateBy { it.uri }
+        val onlineMetaMap = container.playlistOnlineTracks.snapshot()
         val bundles = allPlaylists.map { pl ->
             val uris = dao.observePlaylistTracks(pl.id).first()
             ExternalPlaylistBundle(
@@ -2335,13 +2637,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 description = pl.description,
                 sourceFormat = "JSON",
                 tracks = uris.map { uri ->
-                    val t = trackByUri[uri]
+                    val local = trackByUri[uri]
+                    val onlineMeta = onlineMetaMap[uri]
+                    val fallbackTrack = resolvedOnlineTracks[uri]
+                    val ytId = onlineMeta?.providerTrackId?.takeIf { it.isNotBlank() }
+                        ?: dev.auralis.studio.library.extractYouTubeVideoId(uri).orEmpty()
                     PortableTrackEntry(
-                        title = t?.title ?: uri.substringAfterLast('/'),
-                        artist = t?.artist.orEmpty(),
-                        album = t?.album.orEmpty(),
+                        title = local?.title ?: onlineMeta?.title ?: fallbackTrack?.title ?: uri.substringAfterLast('/'),
+                        artist = local?.artist ?: onlineMeta?.artist ?: fallbackTrack?.artist.orEmpty(),
+                        album = local?.album ?: onlineMeta?.album ?: fallbackTrack?.album.orEmpty(),
                         uri = uri,
-                        durationMs = t?.durationMs ?: 0L,
+                        durationMs = local?.durationMs ?: onlineMeta?.durationMs ?: fallbackTrack?.durationMs ?: 0L,
+                        artworkUrl = local?.artworkUri ?: onlineMeta?.artworkUrl ?: fallbackTrack?.artworkUri.orEmpty(),
+                        provider = onlineMeta?.provider?.ifBlank { if (ytId.isNotBlank()) "youtube" else "" }
+                            ?: if (ytId.isNotBlank()) "youtube" else "",
+                        providerTrackId = ytId,
                     )
                 },
                 createdAtMs = pl.createdAt,
@@ -2361,10 +2671,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             formatHint = formatHint,
         )
         val effectiveName = (playlistName?.takeIf(String::isNotBlank) ?: parsed.name).ifBlank { "Imported Playlist" }
-        val matchedTracks = statsEngine.matchImportedTracksToLibrary(parsed, tracks.value)
+        // Preserve BOTH matched offline library tracks AND online/unmatched tracks in exact original order!
+        val mergedEntries = dev.auralis.studio.library.mergeImportedPlaylistEntries(parsed.tracks, tracks.value)
         withContext(Dispatchers.IO) {
             parsed.settingsJson?.takeIf(String::isNotBlank)?.let { settings ->
                 container.settings.restoreSettingsJson(settings)
+            }
+            val onlineMetas = mergedEntries.mapNotNull { it.meta }
+            if (onlineMetas.isNotEmpty()) {
+                container.playlistOnlineTracks.putAll(onlineMetas)
             }
             val existing = dao.observePlaylists().first().firstOrNull {
                 it.name.equals(effectiveName, ignoreCase = true)
@@ -2373,13 +2688,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 PlaylistEntity(name = effectiveName, description = parsed.description),
             )
             var pos = dao.nextPlaylistPosition(playlistId)
-            val urisToInsert = if (matchedTracks.isNotEmpty()) {
-                matchedTracks.map { it.uri }
-            } else {
-                parsed.tracks.mapNotNull { it.uri.takeIf(String::isNotBlank) }
-            }
-            for (uri in urisToInsert) {
-                dao.insertPlaylistTrack(PlaylistTrackEntity(playlistId, uri, pos++))
+            for (entry in mergedEntries) {
+                dao.insertPlaylistTrack(PlaylistTrackEntity(playlistId, entry.uri, pos++))
             }
         }
         parsed.copy(name = effectiveName)
@@ -2931,6 +3241,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ── Workstream 5: Spotify-Style Discovery & Smart Mixes ─────────────────
 
     fun refreshDiscoveryFeed(includeOnline: Boolean = true) {
+        if (_isLoadingDiscovery.value) return
+        lastDiscoveryAttemptMs = System.currentTimeMillis()
         viewModelScope.launch {
             _isLoadingDiscovery.value = true
             try {
@@ -2956,29 +3268,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         if (mix.items.isEmpty()) return
         val ordered = if (shuffle) mix.items.shuffled() else mix.items
-        val validIndex = startIndex.coerceIn(ordered.indices)
-        val firstItem = ordered[validIndex]
+        val validIndex = if (shuffle) 0 else startIndex.coerceIn(ordered.indices)
 
-        val remainingOnline = ordered.drop(validIndex + 1).mapNotNull { it.onlineRecording }
-        val localQueue = ordered.mapNotNull { it.localTrack }
-
-        if (firstItem.localTrack != null && remainingOnline.isEmpty()) {
-            playTrack(firstItem.localTrack, localQueue.ifEmpty { listOf(firstItem.localTrack) })
-        } else if (firstItem.onlineRecording != null) {
-            clearActivePlaylistSession()
-            playOnlineTrack(firstItem.onlineRecording, clearPlaylistSession = true)
-            if (remainingOnline.isNotEmpty()) {
-                queueCoordinator.setUpNextQueue(remainingOnline)
-                _onlineUpNextQueue.value = remainingOnline
-            }
-        } else if (firstItem.localTrack != null) {
-            playTrack(firstItem.localTrack, listOf(firstItem.localTrack))
-            if (remainingOnline.isNotEmpty()) {
-                queueCoordinator.setUpNextQueue(remainingOnline)
-                _onlineUpNextQueue.value = remainingOnline
-                triggerPreFetchNextTrack()
-            }
+        // Unify BOTH local offline and online tracks in ONE ordered mixed session so nothing is ever dropped
+        val mixedCanonical = ordered.mapNotNull { item ->
+            item.onlineRecording
+                ?: item.localTrack?.toCanonicalForMixedQueue()
         }
+        if (mixedCanonical.isEmpty()) return
+        val safeIdx = validIndex.coerceIn(mixedCanonical.indices)
+
+        if (mixedCanonical.all { it.isLocal }) {
+            val localTracks = ordered.mapNotNull { it.localTrack }
+            playTrack(localTracks[safeIdx.coerceIn(localTracks.indices)], localTracks)
+            return
+        }
+
+        _activePlaylistSession.value = ActivePlaylistSession(
+            playlist = OnlinePlaylist(
+                id = mix.id,
+                title = mix.title,
+                author = mix.anchorLabel ?: "Lyrune",
+                trackCount = mixedCanonical.size,
+                artworkUrl = mix.artworkUrl.orEmpty(),
+                provider = "mixed",
+            ),
+            allTracks = mixedCanonical,
+            currentIndex = safeIdx,
+        )
+        _onlineUpNextQueue.value = mixedCanonical.drop(safeIdx + 1)
+        playOnlineTrack(mixedCanonical[safeIdx], clearPlaylistSession = false)
     }
 
     fun startSmartRadio(
@@ -3012,24 +3331,93 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val playlistName = (customName ?: mix.title).trim()
         if (playlistName.isBlank()) return
         viewModelScope.launch(Dispatchers.IO) {
-            val uris = discoveryEngine.toPlaylistTrackUris(mix)
-            if (uris.isEmpty()) return@launch
-            val playlistId = dao.createPlaylist(
-                PlaylistEntity(
-                    name = playlistName,
-                    description = mix.subtitle,
+            val savedEntries = mutableListOf<Pair<String, dev.auralis.studio.library.SavedPlaylistTrackMeta?>>()
+            val seenUris = mutableSetOf<String>()
+
+            for (item in mix.items) {
+                val localUri = item.localTrack?.uri?.takeIf { it.isNotBlank() }
+                if (localUri != null && seenUris.add(localUri)) {
+                    savedEntries.add(localUri to null)
+                    continue
+                }
+                val rec = item.onlineRecording
+                val src = rec?.onlineSources?.firstOrNull()
+                val onlineUri = src?.sourceUrl?.takeIf { it.isNotBlank() }
+                    ?: src?.id?.takeIf { it.isNotBlank() }?.let { "https://www.youtube.com/watch?v=$it" }
+                if (!onlineUri.isNullOrBlank() && seenUris.add(onlineUri)) {
+                    val ytId = src?.id?.takeIf { src.provider.equals("youtube", true) }
+                        ?: dev.auralis.studio.library.extractYouTubeVideoId(onlineUri).orEmpty()
+                    val meta = dev.auralis.studio.library.SavedPlaylistTrackMeta(
+                        uri = onlineUri,
+                        title = item.title.ifBlank { rec?.title.orEmpty() },
+                        artist = item.artist.ifBlank { rec?.artist.orEmpty() },
+                        album = item.album.ifBlank { rec?.album.orEmpty() },
+                        durationMs = if (item.durationMs > 0L) item.durationMs else (rec?.durationMs ?: 0L),
+                        artworkUrl = item.artworkUrl.ifBlank { rec?.artworkUrl.orEmpty() },
+                        provider = src?.provider.orEmpty().ifBlank { if (ytId.isNotBlank()) "youtube" else "" },
+                        providerTrackId = ytId,
+                    )
+                    savedEntries.add(onlineUri to meta)
+                }
+            }
+
+            if (savedEntries.isEmpty()) return@launch
+
+            val onlineMetas = savedEntries.mapNotNull { it.second }
+            if (onlineMetas.isNotEmpty()) {
+                container.playlistOnlineTracks.putAll(onlineMetas)
+            }
+
+            val result = runCatching {
+                val existing = dao.observePlaylists().first().firstOrNull {
+                    it.name.equals(playlistName, ignoreCase = true)
+                }
+                val playlistId = existing?.id ?: dao.createPlaylist(
+                    PlaylistEntity(
+                        name = playlistName,
+                        description = mix.subtitle,
+                    ),
                 )
-            )
-            uris.forEachIndexed { idx, uri ->
-                dao.insertPlaylistTrack(PlaylistTrackEntity(playlistId, uri, idx))
+                var pos = dao.nextPlaylistPosition(playlistId)
+                val existingUris = if (existing != null) {
+                    dao.observePlaylistTracks(playlistId).first().toSet()
+                } else emptySet()
+                var addedCount = 0
+                for ((uri, _) in savedEntries) {
+                    if (uri !in existingUris) {
+                        dao.insertPlaylistTrack(PlaylistTrackEntity(playlistId, uri, pos++))
+                        addedCount++
+                    }
+                }
+                val offlineCount = savedEntries.count { it.second == null }
+                val onlineCount = onlineMetas.size
+                Triple(playlistName, addedCount, offlineCount to onlineCount)
             }
             withContext(Dispatchers.Main) {
-                Toast.makeText(appContext, "Saved '$playlistName' (${uris.size} tracks)", Toast.LENGTH_SHORT).show()
+                result.onSuccess { (name, added, counts) ->
+                    Toast.makeText(
+                        appContext,
+                        "Saved '$name' (${savedEntries.size} tracks: ${counts.first} offline, ${counts.second} online)",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                }.onFailure { err ->
+                    Toast.makeText(appContext, "Could not save playlist: ${err.message}", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
 
     override fun onCleared() {
+        val pendingUri = pendingListenUri
+        val pendingDelta = pendingListenDeltaMs
+        val pendingTrack = pendingListenTrack
+        pendingListenDeltaMs = 0L
+        if (!pendingUri.isNullOrBlank() && pendingDelta > 0L) {
+            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                statsEngine.addListenDuration(pendingUri, pendingDelta, pendingTrack)
+            }
+        }
+        updateChecker.close()
         recommendationJob?.cancel()
         recommendationJob = null
         onlineRecommendationJob?.cancel()

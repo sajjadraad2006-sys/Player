@@ -179,6 +179,10 @@ fun SettingsScreen(
     onOpenDualDeck: () -> Unit = {},
     eightDActive: Boolean = false,
     deckBPlaying: Boolean = false,
+    autoCheckUpdates: Boolean = true,
+    isCheckingForUpdate: Boolean = false,
+    onAutoCheckUpdatesChange: (Boolean) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     var sectionName by rememberSaveable { mutableStateOf(SettingsSection.ROOT.name) }
@@ -291,6 +295,10 @@ fun SettingsScreen(
             customAppIconPath = customAppIconPath,
             onOpenSignalPath = onOpenSignalPath,
             onOpenRescueDiagnostics = onOpenRescueDiagnostics,
+            autoCheckUpdates = autoCheckUpdates,
+            isCheckingForUpdate = isCheckingForUpdate,
+            onAutoCheckUpdatesChange = onAutoCheckUpdatesChange,
+            onCheckForUpdates = onCheckForUpdates,
             onBack = { sectionName = SettingsSection.ROOT.name },
             modifier = modifier,
         )
@@ -1643,6 +1651,10 @@ private fun AboutSection(
     customAppIconPath: String? = null,
     onOpenSignalPath: () -> Unit = {},
     onOpenRescueDiagnostics: () -> Unit = {},
+    autoCheckUpdates: Boolean = true,
+    isCheckingForUpdate: Boolean = false,
+    onAutoCheckUpdatesChange: (Boolean) -> Unit = {},
+    onCheckForUpdates: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1691,6 +1703,61 @@ private fun AboutSection(
                 Text(stringResource(R.string.package_name, BuildConfig.APPLICATION_ID), style = MaterialTheme.typography.bodySmall, color = colors.onSurface.copy(0.60f))
                 Spacer(Modifier.height(2.dp))
                 Text(stringResource(R.string.android_version, Build.VERSION.RELEASE, Build.VERSION.SDK_INT), style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            }
+        }
+        item {
+            SettingsCard(stringResource(R.string.updates_section_title)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = stringResource(R.string.update_auto_check),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.onSurface,
+                        )
+                        Text(
+                            text = stringResource(R.string.update_auto_check_summary),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                    Switch(
+                        checked = autoCheckUpdates,
+                        onCheckedChange = onAutoCheckUpdatesChange,
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = onCheckForUpdates,
+                        enabled = !isCheckingForUpdate,
+                        modifier = Modifier.weight(1f),
+                    ) {
+                        Text(
+                            text = if (isCheckingForUpdate) stringResource(R.string.update_checking)
+                            else stringResource(R.string.update_check_now),
+                        )
+                    }
+                    FilledTonalButton(
+                        onClick = {
+                            runCatching {
+                                val intent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("https://github.com/sajjadraad2006-sys/Player/releases"),
+                                )
+                                context.startActivity(intent)
+                            }
+                        },
+                    ) {
+                        Text("GitHub")
+                    }
+                }
             }
         }
         item {

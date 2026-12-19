@@ -375,6 +375,7 @@ fun LastWaveExperienceRoot(
                                     onOpenEqualizerAnd8D = { showRootEq8D = true },
                                     onOpenSignalPath = { showRootSignalPath = true },
                                     onOpenStatsAndRewind = { showRewindFromHeader = true },
+                                    onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                                     deckBPlaying = dualDeckRuntimeState.deckBPlaying,
                                 )
                             }
@@ -522,11 +523,12 @@ fun LastWaveExperienceRoot(
                                                 currentTrackUri = currentTrack?.uri,
                                                 isScanning = isScanning,
                                                 observePlaylistTracks = { id -> viewModel.playlistTrackUris(id) },
+                                                savedOnlineTracks = viewModel.savedOnlinePlaylistTracks.collectAsStateWithLifecycle().value,
                                                 onCreatePlaylist = { viewModel.createPlaylist(it) },
                                                 onDeletePlaylist = { viewModel.deletePlaylist(it) },
                                                 onRemovePlaylistTrack = { id, uri -> viewModel.removePlaylistTrack(id, uri) },
                                                 onPlayTracks = { t, q ->
-                                                    viewModel.playback.play(t, q)
+                                                    viewModel.playTrack(t, q)
                                                     playerVisible = true
                                                 },
                                                 onShuffleAll = { list ->

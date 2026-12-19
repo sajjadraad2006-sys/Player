@@ -267,41 +267,46 @@ fun MiniEqualizerBars(
     modifier: Modifier = Modifier,
     color: Color = MaterialTheme.colorScheme.primary,
 ) {
-    val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "eq_bars")
-    val h1 by infiniteTransition.animateFloat(
-        initialValue = 0.3f, targetValue = 0.95f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween(450, easing = androidx.compose.animation.core.LinearEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
-        ),
-        label = "h1",
-    )
-    val h2 by infiniteTransition.animateFloat(
-        initialValue = 0.9f, targetValue = 0.25f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween(380, easing = androidx.compose.animation.core.LinearEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
-        ),
-        label = "h2",
-    )
-    val h3 by infiniteTransition.animateFloat(
-        initialValue = 0.4f, targetValue = 1.0f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            animation = androidx.compose.animation.core.tween(520, easing = androidx.compose.animation.core.LinearEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
-        ),
-        label = "h3",
-    )
+    val bar1Height: Float
+    val bar2Height: Float
+    val bar3Height: Float
+    if (isPlaying) {
+        val infiniteTransition = androidx.compose.animation.core.rememberInfiniteTransition(label = "eq_bars")
+        bar1Height = infiniteTransition.animateFloat(
+            initialValue = 0.3f, targetValue = 0.95f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(450, easing = androidx.compose.animation.core.LinearEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            ),
+            label = "h1",
+        ).value
+        bar2Height = infiniteTransition.animateFloat(
+            initialValue = 0.9f, targetValue = 0.25f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(380, easing = androidx.compose.animation.core.LinearEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            ),
+            label = "h2",
+        ).value
+        bar3Height = infiniteTransition.animateFloat(
+            initialValue = 0.4f, targetValue = 1.0f,
+            animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                animation = androidx.compose.animation.core.tween(520, easing = androidx.compose.animation.core.LinearEasing),
+                repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
+            ),
+            label = "h3",
+        ).value
+    } else {
+        bar1Height = 0.35f
+        bar2Height = 0.65f
+        bar3Height = 0.45f
+    }
 
     Row(
         modifier = modifier.size(width = 15.dp, height = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
-        val bar1Height = if (isPlaying) h1 else 0.35f
-        val bar2Height = if (isPlaying) h2 else 0.65f
-        val bar3Height = if (isPlaying) h3 else 0.45f
-
         Box(Modifier.width(2.5.dp).fillMaxHeight(bar1Height).clip(RoundedCornerShape(1.dp)).background(color))
         Box(Modifier.width(2.5.dp).fillMaxHeight(bar2Height).clip(RoundedCornerShape(1.dp)).background(color))
         Box(Modifier.width(2.5.dp).fillMaxHeight(bar3Height).clip(RoundedCornerShape(1.dp)).background(color))

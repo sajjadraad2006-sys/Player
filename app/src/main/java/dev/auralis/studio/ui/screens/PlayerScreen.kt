@@ -339,6 +339,7 @@ fun PlayerScreen(
                     PAGE_LYRICS     -> LyricsPage(
                         state                  = lyricsState,
                         positionMs             = state.positionMs,
+                        isPlaying              = state.isPlaying,
                         trackUri               = track?.uri,
                         lyricsClock            = lyricsClock,
                         lyricsCandidates       = lyricsCandidates,
@@ -1098,6 +1099,7 @@ private fun PlayerPage(
 private fun LyricsPage(
     state: LyricsUiState,
     positionMs: Long,
+    isPlaying: Boolean = true,
     trackUri: String?,
     lyricsClock: dev.auralis.studio.lyrics.LyricsClock?,
     lyricsCandidates: List<dev.auralis.studio.lyrics.LrclibTrack>,
@@ -1131,13 +1133,15 @@ private fun LyricsPage(
             smoothPositionMs = positionMs
         }
     }
-    LaunchedEffect(state is LyricsUiState.Found, lyricsClock, trackUri) {
-        if (state is LyricsUiState.Found && lyrics.synced) {
+    LaunchedEffect(state is LyricsUiState.Found, lyrics.synced, isPlaying, lyricsClock, trackUri) {
+        if (state is LyricsUiState.Found && lyrics.synced && isPlaying) {
             while (isActive) {
                 withFrameNanos {
                     smoothPositionMs = lyricsClock?.tick() ?: latestPositionMs
                 }
             }
+        } else {
+            smoothPositionMs = latestPositionMs
         }
     }
 
@@ -1715,17 +1719,21 @@ private fun VisualizerPage(
     val semantic = LocalLyruneSemanticColors.current
     val lyricWindow = (lyricsState as? LyricsUiState.Found)?.lyrics?.takeIf { it.synced }?.windowAt(positionMs)
 
-    // Butter-smooth vinyl rotation running directly on GPU RenderNode without recomposing the page
-    val infiniteTransition = rememberInfiniteTransition(label = "vinyl_disc")
-    val discRotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 11000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "rotation",
-    )
+    // Butter-smooth vinyl rotation that pauses cleanly when playback stops instead of draining GPU frames.
+    val discRotationState = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    LaunchedEffect(isPlaying) {
+        if (!isPlaying) return@LaunchedEffect
+        var lastNanos = -1L
+        while (isActive) {
+            withFrameNanos { now ->
+                if (lastNanos > 0L) {
+                    val deltaSec = (now - lastNanos) / 1_000_000_000f
+                    discRotationState.floatValue = (discRotationState.floatValue + deltaSec * (360f / 11f)) % 360f
+                }
+                lastNanos = now
+            }
+        }
+    }
 
     // Reactive bass energy for glowing pulse aura
     val bassEnergy = remember(bands) {
@@ -1795,7 +1803,7 @@ private fun VisualizerPage(
                         track,
                         Modifier
                             .size(126.dp)
-                            .graphicsLayer { rotationZ = if (isPlaying) discRotation else 0f }
+                            .graphicsLayer { rotationZ = discRotationState.floatValue }
                             .clip(CircleShape),
                     )
 

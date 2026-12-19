@@ -643,6 +643,7 @@ fun CubicPlaylistsTab(
     smartPlaylists: List<SmartPlaylistPreset>,
     tracks: List<Track>,
     playlistTracksProvider: (Long) -> Flow<List<String>>,
+    savedOnlineTracks: Map<String, Track> = emptyMap(),
     onCreatePlaylist: (String) -> Unit,
     onDeletePlaylist: (PlaylistEntity) -> Unit,
     onRemovePlaylistTrack: (Long, String) -> Unit,
@@ -671,7 +672,9 @@ fun CubicPlaylistsTab(
     selectedPlaylist?.let { activePl ->
         val uris by playlistTracksProvider(activePl.id).collectAsStateWithLifecycle(initialValue = emptyList())
         val byUri = remember(tracks) { tracks.associateBy { it.uri } }
-        val plTracks = remember(uris, byUri) { uris.mapNotNull { byUri[it] } }
+        val plTracks = remember(uris, byUri, savedOnlineTracks) {
+            uris.mapNotNull { byUri[it] ?: savedOnlineTracks[it] }
+        }
 
         Column(modifier = modifier.fillMaxSize()) {
             Row(

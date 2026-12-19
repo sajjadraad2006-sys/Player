@@ -221,12 +221,17 @@ class DownloadIngestionManager(
             }
 
             var response = okHttpClient.newCall(initialRequest).execute()
-            if (response.code == 403 && downloadUrl.contains("googlevideo.com", ignoreCase = true) && !isGoogleVideoDirect) {
+            if (response.code == 403 && downloadUrl.contains("googlevideo.com", ignoreCase = true)) {
                 response.close()
-                val rangeRetryReq = httpRequest.newBuilder()
-                    .header("Range", "bytes=0-")
-                    .build()
-                response = okHttpClient.newCall(rangeRetryReq).execute()
+                if (isGoogleVideoDirect) {
+                    // Retry once with plain GET (no Range) in case CDN edge rejects chunked Range
+                    response = okHttpClient.newCall(httpRequest).execute()
+                } else {
+                    val rangeRetryReq = httpRequest.newBuilder()
+                        .header("Range", "bytes=0-")
+                        .build()
+                    response = okHttpClient.newCall(rangeRetryReq).execute()
+                }
             } else if (response.code == 416 && isGoogleVideoDirect) {
                 response.close()
                 response = okHttpClient.newCall(httpRequest).execute()
@@ -302,12 +307,13 @@ class DownloadIngestionManager(
             var localFilePath: String? = null
             var localUri: Uri? = null
 
-            val writeStream: suspend (OutputStream) -> Unit = { out ->
+            val writeStream: suspend (OutputStream) -> Long = { out ->
                 if (isHls && hlsPlaylistText != null) {
                     downloadHlsPlaylistToStream(
                         playlistText = hlsPlaylistText,
                         baseUrl = downloadUrl,
                         headers = request.httpHeaders,
+                        userAgent = resolvedUa,
                         output = out,
                         onProgress = { downloaded, total -> onProgress(downloaded, total) },
                         onDbProgress = { downloaded, total ->
@@ -337,6 +343,7 @@ class DownloadIngestionManager(
                 }
             }
 
+            var actualBytesWritten = 0L
             if (customFolderUri != null) {
                 // Save to user-selected SAF folder
                 val treeUri = Uri.parse(customFolderUri)
@@ -349,7 +356,7 @@ class DownloadIngestionManager(
                     }
 
                 context.contentResolver.openOutputStream(targetDoc.uri)?.use { out ->
-                    writeStream(out)
+                    actualBytesWritten = writeStream(out)
                 }
                 localUri = targetDoc.uri
                 localFilePath = targetDoc.uri.toString()
@@ -370,7 +377,7 @@ class DownloadIngestionManager(
                         ?: throw IllegalStateException("Could not create MediaStore entry for $fileName")
 
                     context.contentResolver.openOutputStream(insertedUri)?.use { out ->
-                        writeStream(out)
+                        actualBytesWritten = writeStream(out)
                     } ?: throw IllegalStateException("Could not open stream for MediaStore URI $insertedUri")
 
                     contentValues.clear()
@@ -392,7 +399,7 @@ class DownloadIngestionManager(
                     val targetFile = uniqueTargetFile(lyruneDir, fileName)
 
                     FileOutputStream(targetFile).use { out ->
-                        writeStream(out)
+                        actualBytesWritten = writeStream(out)
                     }
                     localFilePath = targetFile.absolutePath
 
@@ -404,11 +411,12 @@ class DownloadIngestionManager(
 
             val finalUriStr = localUri.toString()
             val finalPath = localFilePath ?: finalUriStr
+            val effectiveByteCount = maxOf(contentLength, actualBytesWritten)
 
             // ── Validation: container must be readable & non-empty. ──────────
             var actualDurationMs = probeDuration(finalPath, finalUriStr)
             if (actualDurationMs <= 0L) {
-                if (contentLength > 50_000L && request.durationMs > 0L) {
+                if (effectiveByteCount > 50_000L && request.durationMs > 0L) {
                     actualDurationMs = request.durationMs
                 } else {
                     val errorMsg = "Downloaded audio is unreadable or empty"
@@ -711,7 +719,7 @@ class DownloadIngestionManager(
         output: OutputStream,
         onProgress: (downloaded: Long) -> Unit,
         onDbProgress: suspend (downloaded: Long) -> Unit,
-    ) = coroutineScope {
+    ): Long = coroutineScope {
         val bufferedOut = if (output is java.io.BufferedOutputStream) output else java.io.BufferedOutputStream(output, 131072)
         bufferedOut.write(firstChunk)
         var written = firstChunk.size.toLong()
@@ -734,15 +742,25 @@ class DownloadIngestionManager(
             val batch = ranges.subList(idx, minOf(idx + windowSize, ranges.size))
             val deferreds = batch.map { (start, end) ->
                 async(Dispatchers.IO) {
-                    val req = baseRequest.newBuilder()
-                        .header("Range", "bytes=$start-$end")
-                        .build()
-                    okHttpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            throw IllegalStateException("HTTP chunk $start-$end failed with code ${resp.code}")
+                    var lastErr: Exception? = null
+                    for (attempt in 0 until 3) {
+                        try {
+                            val req = baseRequest.newBuilder()
+                                .header("Range", "bytes=$start-$end")
+                                .build()
+                            val chunkBytes = okHttpClient.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) {
+                                    throw IllegalStateException("HTTP chunk $start-$end failed with code ${resp.code}")
+                                }
+                                resp.body?.bytes() ?: ByteArray(0)
+                            }
+                            return@async chunkBytes
+                        } catch (e: Exception) {
+                            lastErr = e
+                            if (attempt < 2) kotlinx.coroutines.delay(250L * (attempt + 1))
                         }
-                        resp.body?.bytes() ?: ByteArray(0)
                     }
+                    throw lastErr ?: IllegalStateException("HTTP chunk $start-$end failed")
                 }
             }
             for (d in deferreds) {
@@ -761,6 +779,7 @@ class DownloadIngestionManager(
             idx += batch.size
         }
         bufferedOut.flush()
+        written
     }
 
     private fun isHlsPlaylist(contentType: String?, url: String, headerBytes: ByteArray): Boolean {
@@ -775,26 +794,29 @@ class DownloadIngestionManager(
         playlistText: String,
         baseUrl: String,
         headers: Map<String, String>,
+        userAgent: String,
         output: OutputStream,
         onProgress: (downloaded: Long, total: Long) -> Unit,
         onDbProgress: suspend (downloaded: Long, total: Long) -> Unit,
-    ) {
+    ): Long {
         val resolvedBase = java.net.URI(baseUrl)
         fun resolveSegmentUrl(ref: String): String = runCatching { resolvedBase.resolve(ref.trim()).toString() }.getOrDefault(ref.trim())
         fun fetchText(url: String): String {
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+                .header("User-Agent", userAgent)
                 .apply {
                     headers.forEach { (k, v) ->
-                        if (!k.equals("Cookie", true) && !k.equals("Authorization", true) && !k.equals("Range", true)) {
+                        if (!k.equals("Cookie", true) && !k.equals("Authorization", true) &&
+                            !k.equals("Range", true) && !k.equals("User-Agent", true)
+                        ) {
                             header(k, v)
                         }
                     }
                 }
                 .build()
             return okHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("HLS playlist fetch failed: ${resp.code}")
+                if (!resp.isSuccessful) throw IllegalStateException("HLS playlist fetch failed: code ${resp.code}")
                 resp.body?.string().orEmpty()
             }
         }
@@ -834,10 +856,10 @@ class DownloadIngestionManager(
         for (segUrl in segmentUrls) {
             val req = Request.Builder()
                 .url(segUrl)
-                .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36")
+                .header("User-Agent", userAgent)
                 .build()
             okHttpClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) throw IllegalStateException("HLS segment failed: ${resp.code}")
+                if (!resp.isSuccessful) throw IllegalStateException("HLS segment failed: code ${resp.code}")
                 val input = resp.body?.byteStream() ?: return@use
                 var read = input.read(buffer)
                 while (read != -1) {
@@ -854,6 +876,7 @@ class DownloadIngestionManager(
             }
         }
         onDbProgress(totalWritten, totalWritten)
+        return totalWritten
     }
 
     private inline fun copyStreamWithProgress(
@@ -862,7 +885,7 @@ class DownloadIngestionManager(
         totalBytes: Long,
         onProgress: (downloaded: Long) -> Unit,
         onDbProgress: (downloaded: Long) -> Unit,
-    ) {
+    ): Long {
         val bufferedIn = if (input is java.io.BufferedInputStream) input else java.io.BufferedInputStream(input, 131072)
         val bufferedOut = if (output is java.io.BufferedOutputStream) output else java.io.BufferedOutputStream(output, 131072)
         val buffer = ByteArray(131072)
@@ -885,6 +908,7 @@ class DownloadIngestionManager(
             }
         }
         bufferedOut.flush()
+        return totalRead
     }
 
     companion object {

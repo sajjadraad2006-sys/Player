@@ -397,6 +397,7 @@ fun CubicExperienceRoot(
                                         onOpenExperiencePicker = { showExperiencePicker = true },
                                         onOpenEqualizer = { showEqDialog = true },
                                         onOpenRescueDiagnostics = { showRescueDialog = true },
+                                        onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                                         onOpenSnakeGame = { showSnakeDialog = true },
                                         onOpenRewind = { showRewindDialog = true },
                                         onOpenCustomization = { showCustomizationSheet = true },
@@ -531,15 +532,17 @@ fun CubicExperienceRoot(
                                         }
 
                                         CubicTab.PLAYLISTS -> {
+                                            val savedOnlineTracks by viewModel.savedOnlinePlaylistTracks.collectAsStateWithLifecycle()
                                             CubicPlaylistsTab(
                                                 playlists = playlists,
                                                 smartPlaylists = smartPlaylists,
                                                 tracks = tracks,
                                                 playlistTracksProvider = { viewModel.playlistTrackUris(it) },
+                                                savedOnlineTracks = savedOnlineTracks,
                                                 onCreatePlaylist = { viewModel.createPlaylist(it) },
                                                 onDeletePlaylist = { viewModel.deletePlaylist(it) },
                                                 onRemovePlaylistTrack = { pid, uri -> viewModel.removePlaylistTrack(pid, uri) },
-                                                onPlayTrack = { t, list -> viewModel.playback.play(t, list) },
+                                                onPlayTrack = { t, list -> viewModel.playTrack(t, list) },
                                                 onPlaySmartPlaylist = { preset, shuffle ->
                                                     viewModel.generateAndPlaySmartPlaylist(preset, shuffle)
                                                 },

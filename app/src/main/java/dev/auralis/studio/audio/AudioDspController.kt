@@ -174,6 +174,7 @@ class AudioDspController(
     )
 
     private val playerListener = object : Player.Listener {
+        @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
             attachSession(audioSessionId)
         }

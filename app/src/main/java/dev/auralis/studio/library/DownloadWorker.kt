@@ -385,8 +385,11 @@ class DownloadWorker(
                 val failure1 = result1.exceptionOrNull()
                 val failureMsg1 = failure1?.message.orEmpty()
 
-                // ── Conservative stale resource recovery ───────────────────
-                if (ExpiredResourceClassifier.shouldRefreshExpiredLease(lease1, failure1, failureMsg1)) {
+                // ── Conservative stale/403 resource recovery ───────────────
+                val isGoogleVideoTransientReject = lease1.url.contains("googlevideo.com", ignoreCase = true) &&
+                    Regex("""\b(400|403|410|416)\b|source error""", RegexOption.IGNORE_CASE).containsMatchIn(failureMsg1)
+                if (ExpiredResourceClassifier.shouldRefreshExpiredLease(lease1, failure1, failureMsg1) || isGoogleVideoTransientReject) {
+                    resolver.invalidate(descriptor.canonicalUrl, descriptor.sourceId)
                     val res2 = resolveFreshFormat(descriptor, resolver)
                     if (res2 is FreshResolutionResult.Success) {
                         val format2 = res2.format
@@ -434,8 +437,10 @@ class DownloadWorker(
                         Result.failure(workDataOf(KEY_ERROR to failureMsg1))
                     failureMsg1.contains("401") ->
                         Result.failure(workDataOf(KEY_ERROR to "Authentication required"))
-                    runAttemptCount < MAX_AUTO_RETRIES ->
+                    runAttemptCount < MAX_AUTO_RETRIES -> {
+                        resolver.invalidate(descriptor.canonicalUrl, descriptor.sourceId)
                         Result.retry()
+                    }
                     else ->
                         Result.failure(workDataOf(KEY_ERROR to failure1?.message))
                 }
@@ -516,13 +521,19 @@ class DownloadWorker(
             return FreshResolutionResult.TerminalFailure(reason, ResolverErrorCode.FormatUnavailable)
         }
 
-        // 4. Hard invariants
+        // 4. Hard invariants (allow SEGMENTED_STREAM blockReason when mode is SEGMENTED_RESOURCE)
         val isSupportedMode = selectedFormat.resolutionMode == ResolutionMode.DIRECT_RESOURCE ||
             selectedFormat.resolutionMode == ResolutionMode.SEGMENTED_RESOURCE
+        val hasAllowedBlockReason = when (selectedFormat.resolutionMode) {
+            ResolutionMode.DIRECT_RESOURCE -> selectedFormat.blockReason == DeliveryBlockReason.NONE
+            ResolutionMode.SEGMENTED_RESOURCE -> selectedFormat.blockReason == DeliveryBlockReason.NONE ||
+                selectedFormat.blockReason == DeliveryBlockReason.SEGMENTED_STREAM
+            ResolutionMode.ENGINE_REQUIRED -> false
+        }
         if (!isSupportedMode ||
             selectedFormat.downloadCapability != DownloadCapability.PERMITTED ||
             selectedFormat.drmState != DrmState.NONE ||
-            selectedFormat.blockReason != DeliveryBlockReason.NONE ||
+            !hasAllowedBlockReason ||
             selectedFormat.deliveryRequirements.hasDrm
         ) {
             return FreshResolutionResult.TerminalFailure("Format is not permitted for download", ResolverErrorCode.DownloadNotPermitted)

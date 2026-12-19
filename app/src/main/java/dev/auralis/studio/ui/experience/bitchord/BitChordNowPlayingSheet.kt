@@ -264,7 +264,7 @@ fun BitChordNowPlayingSheet(
     // Smooth 60fps interpolated position when Lyrics view is visible
     val clockPositionMs = dev.auralis.studio.ui.experience.shared.rememberSmoothLyricsPositionMs(
         positionMs = playbackState.positionMs,
-        isSynced = (activeDeck == BitChordPlayerDeck.LYRICS || playbackState.isPlaying) &&
+        isSynced = playbackState.isPlaying &&
             (lyricsState is LyricsUiState.Found && lyricsState.lyrics.synced),
         lyricsClock = lyricsClock,
         trackKey = track.uri,

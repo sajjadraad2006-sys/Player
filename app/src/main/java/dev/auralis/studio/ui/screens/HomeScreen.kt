@@ -97,7 +97,7 @@ import dev.auralis.studio.core.model.Track
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.res.pluralStringResource
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
@@ -123,6 +123,7 @@ fun HomeScreen(
     historyUris: List<String>,
     playlists: List<PlaylistEntity>,
     currentTrack: Track?,
+    isPlaying: Boolean = false,
     isScanning: Boolean,
     onRefresh: () -> Unit,
     onChooseFolder: () -> Unit,
@@ -138,6 +139,7 @@ fun HomeScreen(
     onDeletePlaylist: (PlaylistEntity) -> Unit = {},
     onRemovePlaylistTrack: (Long, String) -> Unit = { _, _ -> },
     playlistTrackUris: (Long) -> Flow<List<String>> = { flowOf(emptyList()) },
+    savedOnlineTracks: Map<String, Track> = emptyMap(),
     onNavigateToSearch: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     onNavigateToLibrary: () -> Unit = {},
@@ -164,9 +166,10 @@ fun HomeScreen(
     val selectedPlaylistUrisFlow = remember(selectedPlaylist?.id) {
         selectedPlaylist?.let { playlistTrackUris(it.id) } ?: flowOf(emptyList())
     }
-    val selectedPlaylistUris by selectedPlaylistUrisFlow.collectAsState(initial = emptyList())
-    val selectedPlaylistTracks = remember(selectedPlaylistUris, tracks) {
-        selectedPlaylistUris.mapNotNull { uri -> tracks.firstOrNull { it.uri == uri } }
+    val selectedPlaylistUris by selectedPlaylistUrisFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val selectedPlaylistTracks = remember(selectedPlaylistUris, tracks, savedOnlineTracks) {
+        val localByUri = tracks.associateBy { it.uri }
+        selectedPlaylistUris.mapNotNull { uri -> localByUri[uri] ?: savedOnlineTracks[uri] }
     }
 
     val greetingRes = remember {
@@ -584,6 +587,7 @@ fun HomeScreen(
                             item(key = "vinyl_turntable_deck") {
                                 VinylTurntableDeck(
                                     currentTrack = currentTrack ?: tracks.firstOrNull(),
+                                    isPlaying = currentTrack != null && isPlaying,
                                     tracks = tracks,
                                     onPlay = onPlay,
                                     onChooseFolder = onChooseFolder,
@@ -1443,21 +1447,24 @@ private fun CategoryTile(
 @Composable
 private fun VinylTurntableDeck(
     currentTrack: Track?,
+    isPlaying: Boolean = false,
     tracks: List<Track>,
     onPlay: (Track, List<Track>) -> Unit,
     onChooseFolder: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    val infiniteTransition = rememberInfiniteTransition(label = "home_turntable_spin")
-    val rotation by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 8000, easing = LinearEasing),
-        ),
-        label = "home_turntable_rot",
-    )
+    val rotation = if (currentTrack != null && isPlaying) {
+        val infiniteTransition = rememberInfiniteTransition(label = "home_turntable_spin")
+        infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 8000, easing = LinearEasing),
+            ),
+            label = "home_turntable_rot",
+        ).value
+    } else 0f
 
     GlassCard(modifier = modifier.fillMaxWidth()) {
         Column(

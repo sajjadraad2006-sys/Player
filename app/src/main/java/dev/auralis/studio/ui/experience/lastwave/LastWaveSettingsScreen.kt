@@ -158,6 +158,7 @@ fun LastWaveSettingsScreen(
     onOpenEqualizerAnd8D: (() -> Unit)? = null,
     onOpenSignalPath: (() -> Unit)? = null,
     onOpenStatsAndRewind: (() -> Unit)? = null,
+    onCheckForUpdates: () -> Unit = {},
     deckBPlaying: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
@@ -642,6 +643,11 @@ fun LastWaveSettingsScreen(
                                     showDiagnostics = true
                                 }
                             },
+                        )
+                        SettingsActionRow(
+                            title = "Check for GitHub Updates",
+                            subtitle = "Current version: v${dev.auralis.studio.BuildConfig.VERSION_NAME}",
+                            onClick = onCheckForUpdates,
                         )
                         SettingsActionRow(
                             title = "LastWave Snake Mini-Game",

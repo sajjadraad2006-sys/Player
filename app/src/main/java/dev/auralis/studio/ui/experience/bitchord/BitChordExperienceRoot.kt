@@ -745,6 +745,7 @@ fun BitChordExperienceRoot(
                             showDiagnosticsDialog = true
                         }
                     },
+                    onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                     onOpenSnakeGame = { showSnakeGame = true },
                     onOpenCustomization = { showCustomization = true },
                     onOpenFeaturesHub = { showFeaturesHub = true },
@@ -1139,9 +1140,9 @@ private fun BitChordSubViewContent(
         is BitChordSubView.PlaylistDetail -> {
             val playlistUris by viewModel.playlistTrackUris(subView.playlist.id)
                 .collectAsStateWithLifecycle(initialValue = emptyList())
-            val trackMap = remember(tracks) { tracks.associateBy { it.uri } }
-            val playlistTracks = remember(playlistUris, trackMap) {
-                playlistUris.mapNotNull { trackMap[it] }
+            val savedOnlineTracks by viewModel.savedOnlinePlaylistTracks.collectAsStateWithLifecycle()
+            val playlistTracks = remember(playlistUris, tracks, savedOnlineTracks) {
+                viewModel.resolvePlaylistTracks(playlistUris, tracks, savedOnlineTracks)
             }
 
             LazyColumn(
@@ -1188,7 +1189,7 @@ private fun BitChordSubViewContent(
                         isPlaying = isPlaying,
                         isFavorite = track.uri in favorites,
                         isDownloaded = track.uri in downloadedUris,
-                        onClick = { viewModel.playback.play(track, playlistTracks) },
+                        onClick = { viewModel.playTrack(track, playlistTracks) },
                         onPlayNext = { viewModel.playNext(track) },
                         onAddToQueue = { viewModel.addToQueue(track) },
                         onToggleFavorite = { viewModel.toggleFavorite(track.uri) },

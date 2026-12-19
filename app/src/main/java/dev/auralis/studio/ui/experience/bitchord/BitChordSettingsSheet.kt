@@ -120,6 +120,8 @@ fun BitChordSettingsSheet(
     onOpenImportExport: () -> Unit,
     onExportFullBackup: suspend () -> String,
     onOpenDiagnostics: () -> Unit,
+    onCheckForUpdates: () -> Unit = {},
+    onOpenGitHubReleases: (() -> Unit)? = null,
     onOpenSnakeGame: () -> Unit,
     onOpenCustomization: () -> Unit = {},
     onOpenFeaturesHub: () -> Unit = {},
@@ -477,9 +479,9 @@ fun BitChordSettingsSheet(
                             HorizontalDivider(modifier = Modifier.padding(start = 52.dp), color = colors.divider)
                             SettingsActionRow(
                                 icon = Icons.Rounded.Info,
-                                title = "Experience Info",
-                                subtitle = "BitChord Modern · Powered by Auralis Studio Engine",
-                                onClick = {},
+                                title = "Check for GitHub Updates",
+                                subtitle = "Lyrune v${dev.auralis.studio.BuildConfig.VERSION_NAME} · Releases on GitHub",
+                                onClick = onCheckForUpdates,
                             )
                         }
                     }

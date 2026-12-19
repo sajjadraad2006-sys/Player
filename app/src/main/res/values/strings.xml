@@ -617,4 +617,18 @@
     <string name="discovery_empty">Play a few songs to unlock personalized Daily Mixes and Discovery shelves.</string>
     <string name="lyrics_word_by_word">Word-by-word</string>
     <string name="lyrics_resume_sync">Resume sync</string>
+    <string name="updates_section_title">GitHub Updates</string>
+    <string name="update_auto_check">Auto-check for updates</string>
+    <string name="update_auto_check_summary">Notify when a new release is published on GitHub</string>
+    <string name="update_check_now">Check for updates</string>
+    <string name="update_checking">Checking GitHub…</string>
+    <string name="update_up_to_date">You are on the latest version (v%1$s)</string>
+    <string name="update_available_title">New Update Available</string>
+    <string name="update_github_link_label">GitHub release link</string>
+    <string name="update_copy_link">Copy link</string>
+    <string name="update_link_copied">Update link copied</string>
+    <string name="update_download_action">Open &amp; Download</string>
+    <string name="update_skip_version">Skip</string>
+    <string name="update_later">Later</string>
+    <string name="update_check_failed">Could not check updates: %1$s</string>
 </resources>

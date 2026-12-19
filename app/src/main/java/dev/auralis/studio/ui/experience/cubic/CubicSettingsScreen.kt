@@ -119,6 +119,7 @@ fun CubicSettingsScreen(
     onOpenExperiencePicker: () -> Unit,
     onOpenEqualizer: () -> Unit,
     onOpenRescueDiagnostics: () -> Unit,
+    onCheckForUpdates: () -> Unit = {},
     onOpenSnakeGame: () -> Unit,
     onOpenRewind: () -> Unit,
     onOpenCustomization: (() -> Unit)? = null,
@@ -603,6 +604,11 @@ fun CubicSettingsScreen(
                                 Icon(Icons.Rounded.VideogameAsset, null, tint = palette.accent)
                                 Spacer(Modifier.width(8.dp))
                                 Text("Play Snake Mini-Game (Easter Egg)")
+                            }
+                            OutlinedButton(onClick = onCheckForUpdates, modifier = Modifier.fillMaxWidth()) {
+                                Icon(Icons.Rounded.Refresh, null, tint = palette.accent)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Check for GitHub Updates (v${dev.auralis.studio.BuildConfig.VERSION_NAME})")
                             }
                         }
                     }

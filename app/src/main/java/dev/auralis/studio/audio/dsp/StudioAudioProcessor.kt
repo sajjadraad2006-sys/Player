@@ -100,49 +100,75 @@ class StudioAudioProcessor(
         activeConfig = config
         rebuildFilters(config)
 
+        val tapActive = pcmTap.active
         if (!config.dspEnabled) {
-            // Even when DSP is bypassed, feed visualizer cheaply
-            val savedPos = inputBuffer.position()
-            val savedLimit = inputBuffer.limit()
-            tapBypass(inputBuffer)
-            inputBuffer.position(savedPos)
-            inputBuffer.limit(savedLimit)
+            if (tapActive) {
+                val savedPos = inputBuffer.position()
+                val savedLimit = inputBuffer.limit()
+                tapBypass(inputBuffer)
+                inputBuffer.position(savedPos)
+                inputBuffer.limit(savedLimit)
+            }
             output.put(inputBuffer)
             output.flip()
             return
         }
 
         val frameBytes = channelCount * 2
+        val preampGain = 10f.pow(config.preampDb / 20f)
+        val eqActive = config.equalizerEnabled || config.bassDb != 0f || config.trebleDb != 0f
+        val lFilters = leftFilters
+        val rFilters = rightFilters
+        val analogActive = config.analogWarmth > 0.001f
+        val analogWarmth = config.analogWarmth
+        val analogDrive = if (analogActive) 1f + analogWarmth * 0.70f else 1f
+        val exciterAmt = config.clarityExciter.coerceIn(0f, 1f)
+        val exciterActive = exciterAmt > 0.001f
+        val haasWidth = config.soundstageExpansion.coerceIn(0f, 1f)
+        val haasActive = haasWidth > 0.001f && channelCount > 1
+        val balanceLeft = if (config.balance > 0f) 1f - config.balance else 1f
+        val balanceRight = if (config.balance < 0f) 1f + config.balance else 1f
+        val eightDActive = config.eightDEnabled && channelCount > 1 && config.eightDStrength > 0.0001f
+        val eightDDepth = if (eightDActive) config.eightDStrength.coerceIn(0f, 1f) else 0f
+        val binauralDepth = if (eightDActive) config.eightDBinauralDepth.coerceIn(0f, 1f) * eightDDepth else 0f
+        val panAlpha = if (eightDActive) {
+            (1.0 - kotlin.math.exp(-2.0 * PI * 18.0 / sampleRate.coerceAtLeast(8_000))).toFloat()
+        } else 0f
+        val maxItdSamples = if (eightDActive) (0.00035f + 0.00030f * binauralDepth) * sampleRate else 0f
+        val roomWarmth = if (eightDActive) requestedRoomWarmth.get().coerceIn(0f, 1f) * eightDDepth else 0f
+        val tapOffsetL = if (eightDActive && erBufferL.size > 1) (sampleRate * 0.011f).toInt().coerceIn(1, erBufferL.size - 1) else 1
+        val tapOffsetR = if (eightDActive && erBufferR.size > 1) (sampleRate * 0.017f).toInt().coerceIn(1, erBufferR.size - 1) else 1
+        val isSpherical3D = config.eightDMode == dev.auralis.studio.core.model.EightDMode.SPHERICAL_3D
+        val limiterActive = config.limiterEnabled || config.eightDEnabled
+        val extraChannels = (channelCount - 2).coerceAtLeast(0)
+
         while (inputBuffer.remaining() >= frameBytes) {
             var left = inputBuffer.short / 32768f
             var right = if (channelCount > 1) inputBuffer.short / 32768f else left
 
-            val gain = 10f.pow(config.preampDb / 20f)
-            left *= gain
-            right *= gain
+            left *= preampGain
+            right *= preampGain
 
             // Equalizer
-            if (config.equalizerEnabled || config.bassDb != 0f || config.trebleDb != 0f) {
-                leftFilters.forEach { left = it.process(left) }
-                rightFilters.forEach { right = it.process(right) }
+            if (eqActive) {
+                for (i in lFilters.indices) left = lFilters[i].process(left)
+                for (i in rFilters.indices) right = rFilters[i].process(right)
             }
 
             // Analog Tube Warmth (even-order soft saturation for analog punch)
-            if (config.analogWarmth > 0.001f) {
-                val drive = 1f + config.analogWarmth * 0.70f
-                val xL = (left * drive).coerceIn(-2.2f, 2.2f)
-                val xR = (right * drive).coerceIn(-2.2f, 2.2f)
-                left = (xL - (xL * xL * xL * 0.14f) + (xL * kotlin.math.abs(xL) * 0.08f * config.analogWarmth)) / drive
-                right = (xR - (xR * xR * xR * 0.14f) + (xR * kotlin.math.abs(xR) * 0.08f * config.analogWarmth)) / drive
+            if (analogActive) {
+                val xL = (left * analogDrive).coerceIn(-2.2f, 2.2f)
+                val xR = (right * analogDrive).coerceIn(-2.2f, 2.2f)
+                left = (xL - (xL * xL * xL * 0.14f) + (xL * kotlin.math.abs(xL) * 0.08f * analogWarmth)) / analogDrive
+                right = (xR - (xR * xR * xR * 0.14f) + (xR * kotlin.math.abs(xR) * 0.08f * analogWarmth)) / analogDrive
             }
 
             // Vocal Clarity & Air Exciter (harmonic sparkle in 4.8kHz+ band)
-            if (config.clarityExciter > 0.001f) {
-                val exAmt = config.clarityExciter.coerceIn(0f, 1f)
+            if (exciterActive) {
                 val highL = exciterFilterL.process(left)
                 val highR = exciterFilterR.process(right)
-                left += (highL * kotlin.math.abs(highL)) * 0.38f * exAmt
-                right += (highR * kotlin.math.abs(highR)) * 0.38f * exAmt
+                left += (highL * kotlin.math.abs(highL)) * 0.38f * exciterAmt
+                right += (highR * kotlin.math.abs(highR)) * 0.38f * exciterAmt
             }
 
             val channelPair = applyChannelMode(left, right, config.channelMode)
@@ -156,31 +182,25 @@ class StudioAudioProcessor(
             right = mid - side
 
             // Concert Soundstage Expansion (Haas psychoacoustic decorrelation)
-            if (config.soundstageExpansion > 0.001f && channelCount > 1) {
-                val width = config.soundstageExpansion.coerceIn(0f, 1f)
+            if (haasActive) {
                 haasBufferL[haasIndex] = left
                 haasBufferR[haasIndex] = right
                 val delayedIdx = (haasIndex - 28 + 64) % 64
                 val delayedR = haasBufferR[delayedIdx]
                 val delayedL = haasBufferL[delayedIdx]
-                left += (left - delayedR) * 0.25f * width
-                right += (right - delayedL) * 0.25f * width
+                left += (left - delayedR) * 0.25f * haasWidth
+                right += (right - delayedL) * 0.25f * haasWidth
                 haasIndex = (haasIndex + 1) % 64
             }
 
             // Balance
-            val balanceLeft = if (config.balance > 0f) 1f - config.balance else 1f
-            val balanceRight = if (config.balance < 0f) 1f + config.balance else 1f
             left *= balanceLeft
             right *= balanceRight
 
             // 8D Binaural Spatial Audio
-            if (config.eightDEnabled && channelCount > 1 && config.eightDStrength > 0.0001f) {
+            if (eightDActive) {
                 phase = OrbitMath.advance(phase, config.eightDRateHz, sampleRate)
-                val depth = config.eightDStrength.coerceIn(0f, 1f)
-                val binauralDepth = config.eightDBinauralDepth.coerceIn(0f, 1f) * depth
-                val targetPan = OrbitMath.pan(phase, config.orbitDirection) * depth
-                val panAlpha = (1.0 - kotlin.math.exp(-2.0 * PI * 18.0 / sampleRate.coerceAtLeast(8_000))).toFloat()
+                val targetPan = OrbitMath.pan(phase, config.orbitDirection) * eightDDepth
                 smoothedPan += (targetPan - smoothedPan) * panAlpha
 
                 // 1. Low-frequency mono-anchor (<110Hz) via complementary 2nd-order Butterworth crossover
@@ -200,8 +220,8 @@ class StudioAudioProcessor(
                 var spatialR = highR * panGainR
 
                 // Optional rear pinna damping in SPHERICAL_3D mode
-                if (config.eightDMode == dev.auralis.studio.core.model.EightDMode.SPHERICAL_3D) {
-                    val frontBack = OrbitMath.frontBack(phase) * depth
+                if (isSpherical3D) {
+                    val frontBack = OrbitMath.frontBack(phase) * eightDDepth
                     if (frontBack < -0.05f) {
                         val pinnaDamp = (1f + frontBack * 0.24f).coerceIn(0.76f, 1f)
                         spatialL *= pinnaDamp
@@ -212,8 +232,6 @@ class StudioAudioProcessor(
                 // 3. Interaural Time Difference (Haas micro-delay ~0.35-0.65ms scaled by azimuth)
                 itdBufferL[itdIndex] = spatialL
                 itdBufferR[itdIndex] = spatialR
-                val maxItdMs = 0.00035f + 0.00030f * binauralDepth
-                val maxItdSamples = maxItdMs * sampleRate
                 val delaySamplesL = pan.coerceAtLeast(0f) * maxItdSamples
                 val delaySamplesR = (-pan).coerceAtLeast(0f) * maxItdSamples
                 val delayedL = readInterpolated(itdBufferL, itdIndex, delaySamplesL)
@@ -229,12 +247,9 @@ class StudioAudioProcessor(
                 spatialR = delayedR * (1f - shadowAmtR) + shadowedR * shadowAmtR
 
                 // 5. Gentle early-reflection room warmth
-                val roomWarmth = requestedRoomWarmth.get().coerceIn(0f, 1f) * depth
                 erBufferL[erIndex] = spatialL
                 erBufferR[erIndex] = spatialR
                 if (roomWarmth > 0.001f && erBufferL.size > 1) {
-                    val tapOffsetL = (sampleRate * 0.011f).toInt().coerceIn(1, erBufferL.size - 1)
-                    val tapOffsetR = (sampleRate * 0.017f).toInt().coerceIn(1, erBufferR.size - 1)
                     val rawErL = erBufferR[(erIndex - tapOffsetL + erBufferR.size) % erBufferR.size]
                     val rawErR = erBufferL[(erIndex - tapOffsetR + erBufferL.size) % erBufferL.size]
                     erDampL += (rawErL - erDampL) * 0.35f
@@ -265,16 +280,18 @@ class StudioAudioProcessor(
             }
 
             // Limiter (always protect 8D output against clipping even if limiterEnabled is false)
-            if (config.limiterEnabled || config.eightDEnabled) {
+            if (limiterActive) {
                 left = softLimit(left)
                 right = softLimit(right)
             }
 
             output.putShort((left.coerceIn(-1f, 1f) * 32767f).toInt().toShort())
             if (channelCount > 1) output.putShort((right.coerceIn(-1f, 1f) * 32767f).toInt().toShort())
-            repeat((channelCount - 2).coerceAtLeast(0)) { output.putShort(inputBuffer.short) }
+            repeat(extraChannels) { output.putShort(inputBuffer.short) }
 
-            pcmTap.write((left + right) * 0.5f)
+            if (tapActive) {
+                pcmTap.write((left + right) * 0.5f)
+            }
         }
         output.flip()
     }

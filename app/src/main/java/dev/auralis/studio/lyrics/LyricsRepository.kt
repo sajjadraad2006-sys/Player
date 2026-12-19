@@ -60,8 +60,10 @@ class LyricsRepository(
     private fun resolveVideoMeta(track: Track): RegisteredYouTubeMedia? {
         registeredVideoIds[track.uri]?.let { return it }
         val uri = track.uri
-        val id = Regex("[?&]v=([A-Za-z0-9_-]{6,})").find(uri)?.groupValues?.getOrNull(1)
-            ?: Regex("youtu\\.be/([A-Za-z0-9_-]{6,})").find(uri)?.groupValues?.getOrNull(1)
+        val id = Regex("[?&]v=([A-Za-z0-9_-]{11})").find(uri)?.groupValues?.getOrNull(1)
+            ?: Regex("youtu\\.be/([A-Za-z0-9_-]{11})").find(uri)?.groupValues?.getOrNull(1)
+            ?: Regex("(?:ytimg\\.com/vi/|youtube\\.com/vi/)([A-Za-z0-9_-]{11})")
+                .find((track.customArtworkUri ?: track.artworkUri).orEmpty())?.groupValues?.getOrNull(1)
             ?: return null
         return RegisteredYouTubeMedia(id, isLongFormOrPodcast = track.durationMs > 12 * 60_000L)
     }
@@ -220,17 +222,25 @@ class LyricsRepository(
             }
         }
 
-        // ── Step 6: Synced Captions / Transcript extraction (direct videoId first, then title search) ──
+        // ── Step 6: Synced Captions / YT Music Lyrics / Transcript extraction ──
         try {
+            val isArabicTrack = translateToArabic ||
+                LyricsMetadataNormalizer.isArabic(track.title) ||
+                LyricsMetadataNormalizer.isArabic(track.artist)
             val ytCaptions = if (videoMeta != null) {
                 youtubeCaptions.fetchTranscript(
                     videoId = videoMeta.videoId,
-                    preferArabic = translateToArabic,
+                    preferArabic = isArabicTrack,
                     targetLang = if (translateToArabic) "ar" else null,
                     ytDlpCaptionFallback = ytDlpCaptionFallback,
+                    preferMusicLyrics = !videoMeta.isLongFormOrPodcast,
                 )
             } else {
-                youtubeCaptions.resolve(track, translateToArabic = translateToArabic)
+                youtubeCaptions.resolve(
+                    track = track,
+                    translateToArabic = translateToArabic,
+                    ytDlpCaptionFallback = ytDlpCaptionFallback,
+                )
             }
             if (ytCaptions != null) {
                 val entity = LyricsCacheEntity(
@@ -428,7 +438,11 @@ class LyricsRepository(
         // If candidates are sparse or track is in Arabic, add YouTube Captions candidate (never auto-translated)
         if (resultList.size < 5 || LyricsMetadataNormalizer.isArabic(track.title)) {
             try {
-                val yt = youtubeCaptions.resolve(track, translateToArabic = false)
+                val yt = youtubeCaptions.resolve(
+                    track = track,
+                    translateToArabic = false,
+                    ytDlpCaptionFallback = ytDlpCaptionFallback,
+                )
                 if (yt != null) {
                     val candidate = LrclibTrack(
                         id = -999L,

@@ -190,6 +190,11 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
     val history by viewModel.historyUris.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val savedOnlinePlaylistTracks by viewModel.savedOnlinePlaylistTracks.collectAsStateWithLifecycle()
+    val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
+    val isCheckingForUpdate by viewModel.isCheckingForUpdate.collectAsStateWithLifecycle()
+    val updateStatusMessage by viewModel.updateStatusMessage.collectAsStateWithLifecycle()
+    val autoCheckUpdates by viewModel.autoCheckUpdates.collectAsStateWithLifecycle()
     val currentTrack by viewModel.currentPlayingTrack.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
     val playbackError by remember(viewModel.playbackState) {
@@ -401,6 +406,13 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
         (libraryError ?: playbackError)?.let { snackbar.showSnackbar(it.ifBlank { unknownError }) }
     }
 
+    LaunchedEffect(updateStatusMessage) {
+        updateStatusMessage?.let { msg ->
+            android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+            viewModel.clearUpdateStatusMessage()
+        }
+    }
+
     LaunchedEffect(playerVisible, theme.visualQuality) {
         viewModel.setVisualizerActive(playerVisible)
     }
@@ -474,10 +486,11 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                                 historyUris = history,
                                 playlists = playlists,
                                 currentTrack = currentTrack,
+                                isPlaying = playback.isPlaying,
                                 isScanning = scanning,
                                 onRefresh = viewModel::refreshLibrary,
                                 onChooseFolder = chooseFolder,
-                                onPlay = viewModel.playback::play,
+                                onPlay = viewModel::playTrack,
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 onPlayNext = viewModel::playNext,
                                 onAddToQueue = viewModel::addToQueue,
@@ -489,6 +502,7 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                                 onDeletePlaylist = viewModel::deletePlaylist,
                                 onRemovePlaylistTrack = viewModel::removePlaylistTrack,
                                 playlistTrackUris = viewModel::playlistTrackUris,
+                                savedOnlineTracks = savedOnlinePlaylistTracks,
                                 onNavigateToSearch = { destinationName = MainDestination.SEARCH.name },
                                 onNavigateToSettings = { destinationName = MainDestination.SETTINGS.name },
                                 onNavigateToLibrary = { destinationName = MainDestination.LIBRARY.name },
@@ -559,9 +573,10 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                                 onRemoveQueueItem = viewModel.playback::removeQueueItem,
                                 currentTrack = currentTrack,
                                 playlistTrackUris = viewModel::playlistTrackUris,
+                                savedOnlineTracks = savedOnlinePlaylistTracks,
                                 onCreatePlaylist = viewModel::createPlaylist,
                                 onDeletePlaylist = viewModel::deletePlaylist,
-                                onPlay = viewModel.playback::play,
+                                onPlay = viewModel::playTrack,
                                 onToggleFavorite = viewModel::toggleFavorite,
                                 onPlayNext = viewModel::playNext,
                                 onAddToQueue = viewModel::addToQueue,
@@ -701,6 +716,10 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                                 onOpenDualDeck = { showLyruneDualDeck = true },
                                 eightDActive = lyruneDspState.eightDEnabled,
                                 deckBPlaying = dualDeckRuntime.deckBPlaying,
+                                autoCheckUpdates = autoCheckUpdates,
+                                isCheckingForUpdate = isCheckingForUpdate,
+                                onAutoCheckUpdatesChange = viewModel::setAutoCheckUpdates,
+                                onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
                                 modifier = commonModifier,
                             )
                             MainDestination.AUDIO_LAB -> AudioLabScreen(
@@ -1248,6 +1267,16 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                 experience = selectedExperience,
                 customDisplayName = appDisplayName,
             )
+        }
+
+        availableUpdate?.let { update ->
+            AuralisTheme(theme, artworkPalette) {
+                dev.auralis.studio.ui.components.AppUpdateDialog(
+                    update = update,
+                    onDismiss = viewModel::dismissUpdate,
+                    onSkipVersion = viewModel::skipUpdateVersion,
+                )
+            }
         }
     }
 }

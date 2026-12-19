@@ -740,36 +740,41 @@ fun BitChordPlayingEqIndicator(
     color: Color = LocalBitChordColors.current.accentRed,
     modifier: Modifier = Modifier,
 ) {
-    val transition = rememberInfiniteTransition(label = "eq_bars")
-    val bar1 by transition.animateFloat(
-        initialValue = 0.25f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
-        label = "b1",
-    )
-    val bar2 by transition.animateFloat(
-        initialValue = 0.9f,
-        targetValue = 0.3f,
-        animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
-        label = "b2",
-    )
-    val bar3 by transition.animateFloat(
-        initialValue = 0.4f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(tween(360), RepeatMode.Reverse),
-        label = "b3",
-    )
+    val bars = if (isPlaying) {
+        val transition = rememberInfiniteTransition(label = "eq_bars")
+        val bar1 by transition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
+            label = "b1",
+        )
+        val bar2 by transition.animateFloat(
+            initialValue = 0.9f,
+            targetValue = 0.3f,
+            animationSpec = infiniteRepeatable(tween(520), RepeatMode.Reverse),
+            label = "b2",
+        )
+        val bar3 by transition.animateFloat(
+            initialValue = 0.4f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(tween(360), RepeatMode.Reverse),
+            label = "b3",
+        )
+        listOf(bar1, bar2, bar3)
+    } else {
+        listOf(0.3f, 0.3f, 0.3f)
+    }
 
     Row(
         modifier = modifier.height(14.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
-        listOf(bar1, bar2, bar3).forEach { frac ->
+        bars.forEach { frac ->
             Box(
                 modifier = Modifier
                     .width(3.dp)
-                    .fillMaxHeight(if (isPlaying) frac else 0.3f)
+                    .fillMaxHeight(frac)
                     .clip(RoundedCornerShape(1.5.dp))
                     .background(color),
             )

@@ -260,4 +260,185 @@ class YouTubeCaptionsClientTest {
             client.close()
         }
     }
+
+    @Test
+    fun parseYouTubeMusicLyricsJson_handlesTimedAndPlainLyrics() {
+        val client = YouTubeCaptionsClient()
+        try {
+            val plainTimedModel = """
+                {
+                  "contents": {
+                    "elementRenderer": {
+                      "newElement": {
+                        "type": {
+                          "componentType": {
+                            "model": {
+                              "timedLyricsModel": {
+                                "lyricsData": {
+                                  "timedLyricsData": [
+                                    { "lyricLine": "تملي معاك" },
+                                    { "lyricLine": "ولو حتى بعيد عني في قلبي هواك" },
+                                    { "lyricLine": "تملي في بالي وفي قلبي ولا بنساك" }
+                                  ]
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+            """.trimIndent()
+            val plainRes = client.parseYouTubeMusicLyricsJson(plainTimedModel)
+            assertNotNull(plainRes)
+            assertFalse(plainRes!!.synced)
+            assertEquals(3, plainRes.lines.size)
+            assertEquals(-1L, plainRes.lines[0].timeMs)
+
+            val syncedModel = """
+                {
+                  "timedLyricsData": [
+                    { "lyricLine": "Line 1", "cueRange": { "startTimeMilliseconds": "1000" } },
+                    { "lyricLine": "Line 2", "cueRange": { "startTimeMilliseconds": "4500" } },
+                    { "lyricLine": "Line 3", "cueRange": { "startTimeMilliseconds": "8000" } }
+                  ]
+                }
+            """.trimIndent()
+            val syncedRes = client.parseYouTubeMusicLyricsJson(syncedModel)
+            assertNotNull(syncedRes)
+            assertTrue(syncedRes!!.synced)
+            assertEquals(4500L, syncedRes.lines[1].timeMs)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun fetchTranscript_fallsBackToYtDlpWhenInnertubeReturnsEmptyBody() = runTest {
+        var ytDlpCalled = false
+        val mockClient = HttpClient(MockEngine) {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true; isLenient = true })
+            }
+            engine {
+                addHandler { request ->
+                    val url = request.url.toString()
+                    when {
+                        url.contains("/youtubei/v1/player") -> respond(
+                            content = """
+                                {
+                                  "captions": {
+                                    "playerCaptionsTracklistRenderer": {
+                                      "captionTracks": [
+                                        { "baseUrl": "https://example.com/empty", "languageCode": "en" }
+                                      ]
+                                    }
+                                  }
+                                }
+                            """.trimIndent(),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        url.contains("example.com/empty") -> respond("", HttpStatusCode.OK)
+                        url.contains("example.com/ytdlp_sub") -> respond(
+                            content = """<timedtext format="3"><body><p t="2000">Recovered from yt-dlp</p></body></timedtext>""",
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/xml"),
+                        )
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+
+        val client = YouTubeCaptionsClient(httpClient = mockClient)
+        try {
+            val result = client.fetchTranscript(
+                videoId = "abc12345678",
+                ytDlpCaptionFallback = {
+                    ytDlpCalled = true
+                    listOf(YouTubeCaptionsClient.CaptionTrackInfo("https://example.com/ytdlp_sub", "en", isArabic = false))
+                },
+            )
+            assertTrue("Expected ytDlpCaptionFallback to run when Innertube body is empty", ytDlpCalled)
+            assertNotNull(result)
+            assertEquals("Recovered from yt-dlp", result!!.lyrics.lines.first().text)
+        } finally {
+            client.close()
+        }
+    }
+
+    @Test
+    fun fetchTranscript_prefersYouTubeMusicStudioLyricsOverGarbledAsrWhenEnabled() = runTest {
+        val mockClient = HttpClient(MockEngine) {
+            install(ContentNegotiation) {
+                json(Json { ignoreUnknownKeys = true; isLenient = true })
+            }
+            engine {
+                addHandler { request ->
+                    val url = request.url.toString()
+                    when {
+                        url.contains("/youtubei/v1/player") -> respond(
+                            content = """
+                                {
+                                  "captions": {
+                                    "playerCaptionsTracklistRenderer": {
+                                      "captionTracks": [
+                                        { "baseUrl": "https://example.com/asr", "languageCode": "ar", "kind": "asr" }
+                                      ]
+                                    }
+                                  }
+                                }
+                            """.trimIndent(),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        url.contains("music.youtube.com/youtubei/v1/next") -> respond(
+                            content = """
+                                {
+                                  "contents": {
+                                    "singleColumnMusicWatchNextResultsRenderer": {
+                                      "tabbedRenderer": {
+                                        "watchNextTabbedResultsRenderer": {
+                                          "tabs": [
+                                            { "tabRenderer": { "title": "Lyrics", "endpoint": { "browseEndpoint": { "browseId": "MPLYt_test" } } } }
+                                          ]
+                                        }
+                                      }
+                                    }
+                                  }
+                                }
+                            """.trimIndent(),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        url.contains("music.youtube.com/youtubei/v1/browse") -> respond(
+                            content = """
+                                {
+                                  "timedLyricsData": [
+                                    { "lyricLine": "ماتت بمحراب عينيكِ ابتهالاتي" },
+                                    { "lyricLine": "واستسلمت لرياح اليأس راياتي" },
+                                    { "lyricLine": "جفت على بابك الموصود أزمنتي" }
+                                  ]
+                                }
+                            """.trimIndent(),
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                        )
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            }
+        }
+
+        val client = YouTubeCaptionsClient(httpClient = mockClient)
+        try {
+            val result = client.fetchTranscript(videoId = "kx7Go4qRnIw", preferArabic = true, preferMusicLyrics = true)
+            assertNotNull(result)
+            assertEquals("ماتت بمحراب عينيكِ ابتهالاتي", result!!.lyrics.lines.first().text)
+        } finally {
+            client.close()
+        }
+    }
 }

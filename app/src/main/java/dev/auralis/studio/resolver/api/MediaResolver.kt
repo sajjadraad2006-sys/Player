@@ -28,4 +28,10 @@ interface MediaResolver {
      * Cancels any in-flight inspection or resolution task matching [requestId].
      */
     suspend fun cancel(requestId: String)
+
+    /**
+     * Evicts any cached resolution lease for [sourceUrl] / [sourceId] so the next
+     * [resolve] call fetches fresh URLs from the provider (e.g. after HTTP 403/410).
+     */
+    fun invalidate(sourceUrl: String?, sourceId: String? = null) {}
 }

@@ -204,97 +204,162 @@ class SpotifyStyleDiscoveryEngine(
         favorites: Set<String>,
         includeOnline: Boolean,
     ): List<DiscoveryMix> {
-        // Group favorite / top-played artists by playCount + language/vibe cluster
-        val artistScores = mutableMapOf<String, Long>()
-        historyTracks.forEach { (track, hist) ->
-            val artist = track.artist.trim()
-            if (artist.isNotBlank() && !artist.equals("unknown", true)) {
-                artistScores[artist] = (artistScores[artist] ?: 0L) + hist.playCount.coerceAtLeast(1) * 10L
+        val nowMs = System.currentTimeMillis()
+        val daySeed = (nowMs / 86_400_000L).toInt()
+
+        // Weighted artist affinity: recency decay + play frequency + favorite boost + normalized artist dedup
+        data class ArtistBucket(var displayName: String, var score: Double, val seeds: MutableList<Track> = mutableListOf())
+        val buckets = linkedMapOf<String, ArtistBucket>()
+
+        fun addScore(track: Track, delta: Double) {
+            val (parsedArtist, _) = SmartRecommendationEngine.splitArtistAndTitle(track.artist, track.title)
+            val normKey = SmartRecommendationEngine.normalizeArtistKey(parsedArtist)
+            if (normKey.isBlank()) return
+            val existing = buckets[normKey]
+            if (existing == null) {
+                buckets[normKey] = ArtistBucket(displayName = parsedArtist.trim(), score = delta, seeds = mutableListOf(track))
+            } else {
+                existing.score += delta
+                if (existing.seeds.size < 3 && existing.seeds.none { it.uri == track.uri }) {
+                    existing.seeds.add(track)
+                }
+                // Prefer cleaner/shorter display name without "- Topic"
+                if (parsedArtist.length in 2 until existing.displayName.length) {
+                    existing.displayName = parsedArtist.trim()
+                }
             }
+        }
+
+        historyTracks.forEach { (track, hist) ->
+            val ageDays = ((nowMs - hist.lastPlayedAt).coerceAtLeast(0L) / 86_400_000.0)
+            // Exponential-like recency decay: today = 1.0, 7d = 0.72, 30d = 0.35
+            val recencyWeight = 1.0 / (1.0 + ageDays / 14.0)
+            val playWeight = hist.playCount.coerceAtLeast(1) * 10.0 * recencyWeight
+            addScore(track, playWeight)
         }
         allTracks.filter { it.uri in favorites }.forEach { track ->
-            val artist = track.artist.trim()
-            if (artist.isNotBlank() && !artist.equals("unknown", true)) {
-                artistScores[artist] = (artistScores[artist] ?: 0L) + 15L
+            addScore(track, 18.0)
+        }
+        if (buckets.isEmpty()) {
+            allTracks.forEach { track -> addScore(track, 2.0) }
+        }
+
+        val rankedArtists = buckets.entries
+            .sortedByDescending { it.value.score }
+            .map { it.value }
+            .take(12)
+
+        if (rankedArtists.isEmpty() && !includeOnline) return emptyList()
+
+        // Partition artists into DISTINCT clusters (no duplicate artists across Daily Mixes!)
+        val arabicArtists = rankedArtists.filter { isArabicText(it.displayName) }
+        val latinArtists = rankedArtists.filterNot { isArabicText(it.displayName) }
+
+        data class MixCluster(val label: String, val artists: List<ArtistBucket>, val isArabic: Boolean)
+        val clusterDefinitions = mutableListOf<MixCluster>()
+        val usedDisplayKeys = mutableSetOf<String>()
+
+        fun addCluster(label: String, artists: List<ArtistBucket>, isArabic: Boolean) {
+            val fresh = artists.filter { usedDisplayKeys.add(SmartRecommendationEngine.normalizeArtistKey(it.displayName)) }
+            if (fresh.isNotEmpty() && clusterDefinitions.size < 4) {
+                clusterDefinitions.add(MixCluster(label, fresh, isArabic))
             }
         }
-        if (artistScores.isEmpty()) {
-            allTracks.groupBy { it.artist.trim() }
-                .filterKeys { it.isNotBlank() && !it.equals("unknown", true) }
-                .forEach { (artist, list) -> artistScores[artist] = list.size.toLong() }
-        }
 
-        val topArtists = artistScores.entries
-            .sortedByDescending { it.value }
-            .map { it.key }
-            .take(8)
-
-        if (topArtists.isEmpty() && !includeOnline) return emptyList()
-
-        val arabicArtists = topArtists.filter { isArabicText(it) }
-        val latinArtists = topArtists.filterNot { isArabicText(it) }
-
-        val clusterDefinitions = mutableListOf<Pair<String, List<String>>>()
         if (arabicArtists.isNotEmpty()) {
-            clusterDefinitions.add("Arabic Mix" to arabicArtists.take(3))
+            addCluster("Arabic Mix", arabicArtists.take(3), true)
+            if (arabicArtists.size > 3) {
+                addCluster("Arabic Deep Cuts", arabicArtists.drop(3).take(3), true)
+            }
         }
         if (latinArtists.isNotEmpty()) {
-            clusterDefinitions.add("Favorites Mix" to latinArtists.take(3))
-        }
-        topArtists.drop(2).chunked(2).forEach { chunk ->
-            if (clusterDefinitions.size < 4 && chunk.isNotEmpty()) {
-                clusterDefinitions.add("${chunk.first()} & More" to chunk)
+            addCluster("Favorites Mix", latinArtists.take(3), false)
+            if (latinArtists.size > 3) {
+                addCluster("${latinArtists[3].displayName} & More", latinArtists.drop(3).take(3), false)
             }
         }
         if (clusterDefinitions.isEmpty()) {
-            clusterDefinitions.add("Top Hits" to listOf("Top Music Hits"))
-            clusterDefinitions.add("Arabic Hits" to listOf("Arabic Music Hits"))
-            clusterDefinitions.add("Chill Vibes" to listOf("Chill Indie Music"))
+            clusterDefinitions.add(MixCluster("Top Hits", listOf(ArtistBucket("trending music hits", 1.0)), false))
+            clusterDefinitions.add(MixCluster("Arabic Hits", listOf(ArtistBucket("اغاني عربية جديدة", 1.0)), true))
+            clusterDefinitions.add(MixCluster("Chill Vibes", listOf(ArtistBucket("chill indie music", 1.0)), false))
         }
 
-        return clusterDefinitions.take(4).mapIndexed { index, (clusterLabel, artists) ->
-            val mixNumber = index + 1
-            val items = mutableListOf<DiscoveryMixItem>()
-            val seen = mutableSetOf<String>()
+        val dailySuffixPoolEn = listOf("mix", "top songs", "essential tracks", "best hits")
+        val dailySuffixPoolAr = listOf("اغاني", "اجمل اغاني", "مكس", "أفضل ما غنى")
 
-            // Blend online music tracks + local library tracks (preserving both online & offline!)
-            if (includeOnline && youtubeCatalog != null) {
-                for (artist in artists.take(2)) {
-                    val query = if (artist.contains("music", true) || artist.contains("hits", true)) artist else "$artist official audio song"
-                    val res = youtubeCatalog.search(query, page = 0)
-                    if (res is ProviderResult.Success) {
-                        UnifiedTrackMerger.merge(res.data)
-                            .filter { isMusicSongCandidate(it.title, it.durationMs) }
-                            .take(6)
-                            .forEach { rec ->
-                                val item = rec.toMixItem()
-                                if (seen.add(item.id)) items.add(item)
-                            }
+        return clusterDefinitions.take(4).mapIndexed { index, cluster ->
+            val mixNumber = index + 1
+            val rawCandidates = mutableListOf<Pair<DiscoveryMixItem, String>>()
+            val seenSongKeys = mutableSetOf<String>()
+            val seenIds = mutableSetOf<String>()
+
+            fun tryAdd(item: DiscoveryMixItem) {
+                val normArtist = SmartRecommendationEngine.normalizeArtistKey(item.artist)
+                val normSong = SmartRecommendationEngine.normalizeSongKey(item.title)
+                val dedupeKey = "$normArtist|$normSong"
+                if (seenIds.add(item.id) && (normSong.isBlank() || seenSongKeys.add(dedupeKey))) {
+                    rawCandidates.add(item to normArtist)
+                }
+            }
+
+            // 1. Blend ~40% familiar matching local offline tracks (preserving BOTH offline & online!)
+            val clusterArtistKeys = cluster.artists.map { SmartRecommendationEngine.normalizeArtistKey(it.displayName) }.toSet()
+            val localCandidates = allTracks.filter { trk ->
+                val (a, _) = SmartRecommendationEngine.splitArtistAndTitle(trk.artist, trk.title)
+                val key = SmartRecommendationEngine.normalizeArtistKey(a)
+                key in clusterArtistKeys && isMusicSongCandidate(trk.title, trk.durationMs)
+            }.sortedByDescending { if (it.uri in favorites) 1 else 0 }
+                .take(8)
+            val rng = java.util.Random((daySeed + index * 31).toLong())
+            localCandidates.shuffled(rng).take(6).forEach { tryAdd(it.toMixItem()) }
+
+            // 2. Blend ~60% online tracks: native YouTube Watch Next radio from top seed + rotated artist queries
+            if (includeOnline) {
+                val seedTrack = cluster.artists.firstNotNullOfOrNull { it.seeds.firstOrNull() }
+                if (seedTrack != null) {
+                    val radioRecs = recommendationEngine.getOnlineRecommendations(seedTrack, limit = 10)
+                    radioRecs.filter { isMusicSongCandidate(it.title, it.durationMs) }
+                        .take(7)
+                        .forEach { tryAdd(it.toMixItem()) }
+                }
+                if (youtubeCatalog != null) {
+                    val suffixPool = if (cluster.isArabic) dailySuffixPoolAr else dailySuffixPoolEn
+                    val suffix = suffixPool[(daySeed + index) % suffixPool.size]
+                    for (artistBucket in cluster.artists.take(3)) {
+                        val artist = artistBucket.displayName
+                        val query = if (artist.contains("music", true) || artist.contains("hits", true) || artist.contains("اغاني")) {
+                            artist
+                        } else {
+                            "$artist $suffix"
+                        }
+                        val res = youtubeCatalog.search(query, page = 0)
+                        if (res is ProviderResult.Success) {
+                            UnifiedTrackMerger.merge(res.data)
+                                .filter { isMusicSongCandidate(it.title, it.durationMs) }
+                                .shuffled(rng)
+                                .take(5)
+                                .forEach { rec -> tryAdd(rec.toMixItem()) }
+                        }
                     }
                 }
             }
 
-            // Always blend matching local offline tracks so Daily Mixes preserve both online & offline
-            val localCandidates = allTracks.filter { trk ->
-                artists.any { a -> trk.artist.contains(a, ignoreCase = true) } &&
-                    isMusicSongCandidate(trk.title, trk.durationMs)
-            }.take(6)
-            localCandidates.forEach { trk ->
-                val item = trk.toMixItem()
-                if (seen.add(item.id)) items.add(item)
-            }
+            // 3. Interleave strictly across artists so mixes flow naturally (never 6 songs of Artist A in a row)
+            val interleaved = SmartRecommendationEngine.interleaveByArtist(rawCandidates, maxConsecutiveSameArtist = 1)
+                .take(22)
 
             val (accent, secondary) = dailyPalettes[index % dailyPalettes.size]
+            val cleanSubtitle = cluster.artists.joinToString(", ") { it.displayName }
             DiscoveryMix(
                 id = "daily_mix_$mixNumber",
                 kind = DiscoveryMixKind.DAILY_MIX,
                 title = "Daily Mix $mixNumber",
-                subtitle = artists.joinToString(", "),
-                anchorLabel = clusterLabel,
+                subtitle = cleanSubtitle,
+                anchorLabel = cluster.label,
                 accentHex = accent,
                 secondaryHex = secondary,
-                artworkUrl = items.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl,
-                items = items.take(20),
+                artworkUrl = interleaved.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl,
+                items = interleaved,
             )
         }.filter { it.items.isNotEmpty() }
     }
@@ -305,38 +370,60 @@ class SpotifyStyleDiscoveryEngine(
         playedUris: Set<String>,
         includeOnline: Boolean,
     ): DiscoveryMix? {
-        val items = mutableListOf<DiscoveryMixItem>()
-        val seen = mutableSetOf<String>()
+        val rawItems = mutableListOf<Pair<DiscoveryMixItem, String>>()
+        val seenIds = mutableSetOf<String>()
+        val knownSongKeys = allTracks.map {
+            "${SmartRecommendationEngine.normalizeArtistKey(it.artist)}|${SmartRecommendationEngine.normalizeSongKey(it.title)}"
+        }.toMutableSet()
 
-        val topArtist = historyTracks.firstOrNull()?.first?.artist
-
-        if (includeOnline && youtubeCatalog != null) {
-            val query = if (!topArtist.isNullOrBlank()) "$topArtist similar artists songs" else "discover new music songs"
-            val res = youtubeCatalog.search(query, page = 0)
-            if (res is ProviderResult.Success) {
-                UnifiedTrackMerger.merge(res.data)
-                    .filter { isMusicSongCandidate(it.title, it.durationMs) }
-                    .take(15)
-                    .forEach { rec ->
-                        val item = rec.toMixItem()
-                        if (seen.add(item.id)) items.add(item)
-                    }
+        fun tryAdd(item: DiscoveryMixItem, allowKnown: Boolean = false) {
+            val normA = SmartRecommendationEngine.normalizeArtistKey(item.artist)
+            val normS = SmartRecommendationEngine.normalizeSongKey(item.title)
+            val songKey = "$normA|$normS"
+            if (!allowKnown && normS.isNotBlank() && songKey in knownSongKeys) return
+            if (seenIds.add(item.id) && (normS.isBlank() || knownSongKeys.add(songKey))) {
+                rawItems.add(item to normA)
             }
         }
 
-        if (!includeOnline || items.size < 6) {
+        // Seed from up to 3 distinct recently-replayed tracks via native YouTube radio!
+        val seedTracks = historyTracks
+            .sortedByDescending { it.second.playCount * 10 + (it.second.lastPlayedAt / 3_600_000L).toInt() }
+            .map { it.first }
+            .distinctBy { SmartRecommendationEngine.normalizeArtistKey(it.artist) }
+            .take(3)
+
+        if (includeOnline) {
+            for (seed in seedTracks) {
+                val radio = recommendationEngine.getOnlineRecommendations(seed, limit = 10)
+                radio.filter { isMusicSongCandidate(it.title, it.durationMs) }
+                    .take(7)
+                    .forEach { tryAdd(it.toMixItem()) }
+            }
+            if (rawItems.size < 10 && youtubeCatalog != null) {
+                val topArtist = seedTracks.firstOrNull()?.artist?.takeIf { it.isNotBlank() && !it.equals("unknown", true) }
+                val query = if (!topArtist.isNullOrBlank()) "$topArtist similar artists songs" else "discover new music songs"
+                val res = youtubeCatalog.search(query, page = 0)
+                if (res is ProviderResult.Success) {
+                    UnifiedTrackMerger.merge(res.data)
+                        .filter { isMusicSongCandidate(it.title, it.durationMs) }
+                        .take(12)
+                        .forEach { tryAdd(it.toMixItem()) }
+                }
+            }
+        }
+
+        if (!includeOnline || rawItems.size < 8) {
+            val seedArtists = seedTracks.map { SmartRecommendationEngine.normalizeArtistKey(it.artist) }.toSet()
             val unplayedLocal = allTracks.filter { it.uri !in playedUris && isMusicSongCandidate(it.title, it.durationMs) }
-            val prioritizedLocal = if (!topArtist.isNullOrBlank()) {
-                unplayedLocal.sortedByDescending { it.artist.equals(topArtist, ignoreCase = true) }
-            } else {
-                unplayedLocal.shuffled()
+            val prioritizedLocal = unplayedLocal.sortedByDescending {
+                val key = SmartRecommendationEngine.normalizeArtistKey(it.artist)
+                if (key in seedArtists) 2 else if (isArabicText(it.title) == seedTracks.any { s -> isArabicText(s.title) }) 1 else 0
             }
-            prioritizedLocal.take(8).forEach { trk ->
-                val item = trk.toMixItem()
-                if (seen.add(item.id)) items.add(item)
-            }
+            prioritizedLocal.take(8).forEach { tryAdd(it.toMixItem(), allowKnown = true) }
         }
 
+        val items = SmartRecommendationEngine.interleaveByArtist(rawItems, maxConsecutiveSameArtist = 1).take(22)
         if (items.isEmpty()) return null
         return DiscoveryMix(
             id = "discover_weekly",
@@ -346,7 +433,7 @@ class SpotifyStyleDiscoveryEngine(
             accentHex = "#22D3EE",
             secondaryHex = "#083344",
             artworkUrl = items.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl,
-            items = items.take(20),
+            items = items,
         )
     }
 
@@ -355,24 +442,45 @@ class SpotifyStyleDiscoveryEngine(
         playedUris: Set<String>,
         includeOnline: Boolean,
     ): DiscoveryMix? {
-        val items = mutableListOf<DiscoveryMixItem>()
-        val seen = mutableSetOf<String>()
+        val rawItems = mutableListOf<Pair<DiscoveryMixItem, String>>()
+        val seenIds = mutableSetOf<String>()
+        val seenSongs = mutableSetOf<String>()
+
+        fun tryAdd(item: DiscoveryMixItem) {
+            val normA = SmartRecommendationEngine.normalizeArtistKey(item.artist)
+            val normS = SmartRecommendationEngine.normalizeSongKey(item.title)
+            if (seenIds.add(item.id) && (normS.isBlank() || seenSongs.add("$normA|$normS"))) {
+                rawItems.add(item to normA)
+            }
+        }
+
+        val arabicRatio = if (allTracks.isNotEmpty()) {
+            allTracks.count { isArabicText(it.title) || isArabicText(it.artist) }.toFloat() / allTracks.size
+        } else 0.5f
 
         if (includeOnline && youtubeCatalog != null) {
-            val res = youtubeCatalog.search("fresh finds new releases 2026", page = 0)
-            if (res is ProviderResult.Success) {
-                UnifiedTrackMerger.merge(res.data).take(12).forEach { rec ->
-                    val item = rec.toMixItem()
-                    if (seen.add(item.id)) items.add(item)
+            val year = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+            val queries = buildList {
+                if (arabicRatio >= 0.25f) add("أحدث الأغاني العربية $year")
+                if (arabicRatio <= 0.85f) add("new music releases $year official audio")
+            }
+            for (q in queries) {
+                val res = youtubeCatalog.search(q, page = 0)
+                if (res is ProviderResult.Success) {
+                    UnifiedTrackMerger.merge(res.data)
+                        .filter { isMusicSongCandidate(it.title, it.durationMs) }
+                        .take(10)
+                        .forEach { tryAdd(it.toMixItem()) }
                 }
             }
         }
 
-        allTracks.filter { it.uri !in playedUris }.shuffled().take(8).forEach { trk ->
-            val item = trk.toMixItem()
-            if (seen.add(item.id)) items.add(item)
-        }
+        allTracks.filter { it.uri !in playedUris && isMusicSongCandidate(it.title, it.durationMs) }
+            .shuffled()
+            .take(6)
+            .forEach { tryAdd(it.toMixItem()) }
 
+        val items = SmartRecommendationEngine.interleaveByArtist(rawItems, maxConsecutiveSameArtist = 1).take(20)
         if (items.isEmpty()) return null
         return DiscoveryMix(
             id = "fresh_finds",
@@ -382,7 +490,7 @@ class SpotifyStyleDiscoveryEngine(
             accentHex = "#F43F5E",
             secondaryHex = "#4C0519",
             artworkUrl = items.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl,
-            items = items.take(20),
+            items = items,
         )
     }
 
@@ -393,27 +501,41 @@ class SpotifyStyleDiscoveryEngine(
         favorites: Set<String>,
         includeOnline: Boolean,
     ): List<DiscoveryMix> {
+        val nowMs = System.currentTimeMillis()
+        // Rank seeds by engagement (playCount + recency + favorite), ignoring accidental single plays when richer seeds exist
         val seeds = historyTracks
-            .sortedByDescending { it.second.lastPlayedAt }
+            .sortedByDescending { (trk, hist) ->
+                val ageDays = ((nowMs - hist.lastPlayedAt).coerceAtLeast(0L) / 86_400_000.0)
+                val recency = 1.0 / (1.0 + ageDays / 7.0)
+                val favBonus = if (trk.uri in favorites) 12.0 else 0.0
+                (hist.playCount.coerceAtLeast(1) * 8.0 + favBonus) * recency
+            }
             .map { it.first }
-            .distinctBy { it.artist.lowercase().ifBlank { it.title.lowercase() } }
+            .distinctBy { SmartRecommendationEngine.normalizeArtistKey(it.artist).ifBlank { SmartRecommendationEngine.normalizeSongKey(it.title) } }
             .take(3)
             .ifEmpty { allTracks.filter { it.uri in favorites }.take(2) }
 
+        val globalSeenSongs = mutableSetOf<String>()
         return seeds.mapIndexedNotNull { idx, seed ->
             val label = seed.artist.takeIf { it.isNotBlank() && !it.equals("unknown", true) } ?: seed.title
-            val items = mutableListOf<DiscoveryMixItem>()
-            val seen = mutableSetOf<String>()
+            val rawItems = mutableListOf<Pair<DiscoveryMixItem, String>>()
+            val seenIds = mutableSetOf<String>()
 
-            if (includeOnline) {
-                val online = recommendationEngine.getOnlineRecommendations(seed, limit = 15)
-                online.filter { isMusicSongCandidate(it.title, it.durationMs) }.forEach { rec ->
-                    val item = rec.toMixItem()
-                    if (seen.add(item.id)) items.add(item)
+            fun tryAdd(item: DiscoveryMixItem) {
+                val normA = SmartRecommendationEngine.normalizeArtistKey(item.artist)
+                val normS = SmartRecommendationEngine.normalizeSongKey(item.title)
+                val songKey = "$normA|$normS"
+                if (seenIds.add(item.id) && (normS.isBlank() || globalSeenSongs.add(songKey))) {
+                    rawItems.add(item to normA)
                 }
             }
 
-            if (!includeOnline || items.size < 4) {
+            if (includeOnline) {
+                val online = recommendationEngine.getOnlineRecommendations(seed, limit = 15)
+                online.filter { isMusicSongCandidate(it.title, it.durationMs) }.forEach { tryAdd(it.toMixItem()) }
+            }
+
+            if (!includeOnline || rawItems.size < 4) {
                 val offline = recommendationEngine.getOfflineRecommendations(
                     currentTrack = seed,
                     allTracks = allTracks,
@@ -421,12 +543,10 @@ class SpotifyStyleDiscoveryEngine(
                     favorites = favorites,
                     limit = 8,
                 )
-                offline.filter { isMusicSongCandidate(it.title, it.durationMs) }.forEach { trk ->
-                    val item = trk.toMixItem()
-                    if (seen.add(item.id)) items.add(item)
-                }
+                offline.filter { isMusicSongCandidate(it.title, it.durationMs) }.forEach { tryAdd(it.toMixItem()) }
             }
 
+            val items = SmartRecommendationEngine.interleaveByArtist(rawItems, maxConsecutiveSameArtist = 1).take(15)
             if (items.isEmpty()) return@mapIndexedNotNull null
             DiscoveryMix(
                 id = "because_$idx",
@@ -437,7 +557,7 @@ class SpotifyStyleDiscoveryEngine(
                 accentHex = "#A78BFA",
                 secondaryHex = "#1E1B4B",
                 artworkUrl = seed.artworkUri ?: items.firstOrNull { it.artworkUrl.isNotBlank() }?.artworkUrl,
-                items = items.take(15),
+                items = items,
             )
         }
     }
@@ -469,15 +589,8 @@ class SpotifyStyleDiscoveryEngine(
         )
     }
 
-    private fun isArabicText(text: String): Boolean = text.any { it in '\u0600'..'\u06FF' }
+    private fun isArabicText(text: String): Boolean = SmartRecommendationEngine.isArabicText(text)
 
-    private fun isMusicSongCandidate(title: String, durationMs: Long): Boolean {
-        if (durationMs > 12 * 60_000L) return false
-        val lower = title.lowercase()
-        val nonMusicMarkers = listOf(
-            "podcast", "audiobook", "full book", "lecture", "episode",
-            "بودكاست", "كتاب صوتي", "حلقة كاملة", "محاضرة",
-        )
-        return nonMusicMarkers.none { lower.contains(it) }
-    }
+    private fun isMusicSongCandidate(title: String, durationMs: Long): Boolean =
+        SmartRecommendationEngine.isMusicSongCandidate(title, durationMs)
 }

@@ -106,6 +106,9 @@ class SettingsRepository(private val context: Context) : ExperiencePreferenceSto
         val playbackSessionAnchor = stringPreferencesKey("playback_session_anchor")
         val autoSavePodcastTranscripts = booleanPreferencesKey("auto_save_podcast_transcripts")
         val podcastPlaybackMode = stringPreferencesKey("podcast_playback_mode")
+        val autoCheckUpdates = booleanPreferencesKey("auto_check_updates")
+        val skippedUpdateVersion = stringPreferencesKey("skipped_update_version")
+        val lastUpdateCheckMs = longPreferencesKey("last_update_check_ms")
     }
 
     val appShellPreferences: Flow<AppShellPreferences> = context.settingsDataStore.data.map { preferences ->
@@ -472,6 +475,38 @@ class SettingsRepository(private val context: Context) : ExperiencePreferenceSto
     suspend fun setPodcastPlaybackMode(mode: String) {
         context.settingsDataStore.edit { preferences ->
             preferences[Keys.podcastPlaybackMode] = mode
+        }
+    }
+
+    val autoCheckUpdates: Flow<Boolean> = context.settingsDataStore.data.map { preferences ->
+        preferences[Keys.autoCheckUpdates] ?: true
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[Keys.autoCheckUpdates] = enabled
+        }
+    }
+
+    val skippedUpdateVersion: Flow<String> = context.settingsDataStore.data.map { preferences ->
+        preferences[Keys.skippedUpdateVersion].orEmpty()
+    }
+
+    suspend fun setSkippedUpdateVersion(version: String) {
+        context.settingsDataStore.edit { preferences ->
+            val trimmed = version.trim()
+            if (trimmed.isBlank()) preferences.remove(Keys.skippedUpdateVersion)
+            else preferences[Keys.skippedUpdateVersion] = trimmed
+        }
+    }
+
+    val lastUpdateCheckMs: Flow<Long> = context.settingsDataStore.data.map { preferences ->
+        preferences[Keys.lastUpdateCheckMs] ?: 0L
+    }
+
+    suspend fun setLastUpdateCheckMs(epochMs: Long) {
+        context.settingsDataStore.edit { preferences ->
+            preferences[Keys.lastUpdateCheckMs] = epochMs.coerceAtLeast(0L)
         }
     }
 

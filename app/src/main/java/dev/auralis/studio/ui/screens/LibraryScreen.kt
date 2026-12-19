@@ -49,7 +49,7 @@ import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -83,6 +83,7 @@ fun LibraryScreen(
     favorites: Set<String>,
     playlists: List<PlaylistEntity>,
     playlistTrackUris: (Long) -> Flow<List<String>>,
+    savedOnlineTracks: Map<String, Track> = emptyMap(),
     onCreatePlaylist: (String) -> Unit,
     onDeletePlaylist: (PlaylistEntity) -> Unit,
     onPlay: (Track, List<Track>) -> Unit,
@@ -115,7 +116,7 @@ fun LibraryScreen(
     val selectedUrisFlow = remember(selectedPlaylist?.id) {
         selectedPlaylist?.let { playlistTrackUris(it.id) } ?: flowOf(emptyList())
     }
-    val selectedPlaylistUris by selectedUrisFlow.collectAsState(initial = emptyList())
+    val selectedPlaylistUris by selectedUrisFlow.collectAsStateWithLifecycle(initialValue = emptyList())
 
     BackHandler(enabled = selectedGroup != null || selectedPlaylist != null) {
         selectedGroup = null
@@ -183,8 +184,9 @@ fun LibraryScreen(
 
         Spacer(Modifier.height(4.dp))
 
-        val shownTracks = selectedGroup ?: selectedPlaylist?.let { playlist ->
-            selectedPlaylistUris.mapNotNull { uri -> tracks.firstOrNull { it.uri == uri } }
+        val shownTracks = selectedGroup ?: selectedPlaylist?.let {
+            val localByUri = tracks.associateBy { t -> t.uri }
+            selectedPlaylistUris.mapNotNull { uri -> localByUri[uri] ?: savedOnlineTracks[uri] }
         }
 
         if (shownTracks != null) {

@@ -478,12 +478,33 @@ class AndroidProcessMediaResolver(
                 svc.resolve(requestJson, cb)
             }
             if (result is ResolverResult.Success) {
-                val expiry = result.lease?.knownExpiryEpochMs ?: (now + 4 * 3600 * 1000L)
+                // Keep cache TTL conservative (45 min max) so expiring CDN tokens are refreshed proactively
+                val defaultTtlExpiry = now + 45 * 60 * 1000L
+                val leaseExpiry = result.lease?.knownExpiryEpochMs
+                val expiry = if (leaseExpiry != null && leaseExpiry > now) minOf(leaseExpiry, defaultTtlExpiry) else defaultTtlExpiry
                 resolutionCache[cacheKey] = (expiry to result)
             }
             result
         } finally {
             scheduleIdleUnbind()
+        }
+    }
+
+    override fun invalidate(sourceUrl: String?, sourceId: String?) {
+        val urlKey = sourceUrl?.trim().orEmpty()
+        val idKey = sourceId?.trim().orEmpty()
+        if (urlKey.isEmpty() && idKey.isEmpty()) {
+            resolutionCache.clear()
+            return
+        }
+        val iterator = resolutionCache.entries.iterator()
+        while (iterator.hasNext()) {
+            val key = iterator.next().key
+            val matchesUrl = urlKey.isNotEmpty() && key.startsWith("$urlKey|")
+            val matchesId = idKey.isNotEmpty() && key.contains("|$idKey|")
+            if (matchesUrl || matchesId) {
+                iterator.remove()
+            }
         }
     }
 

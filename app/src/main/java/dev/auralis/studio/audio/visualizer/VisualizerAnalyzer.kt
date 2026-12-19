@@ -63,12 +63,14 @@ class VisualizerAnalyzer(
 
     fun start(quality: VisualQuality = VisualQuality.BALANCED) {
         applyQuality(quality)
+        tap.setActive(true)
         if (analysisJob?.isActive == true) return
         lastAnalysisNanos = 0L
         analysisJob = scope.launch { analysisLoop() }
     }
 
     fun stop() {
+        tap.setActive(false)
         analysisJob?.cancel()
         analysisJob = null
         // Clear output so canvas shows silence

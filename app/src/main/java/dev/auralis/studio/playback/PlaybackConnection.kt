@@ -47,14 +47,54 @@ class PlaybackConnection(
     val state: StateFlow<PlaybackUiState> = _state.asStateFlow()
     private var controller: MediaController? = null
     private var ticker: Job? = null
+    private var cachedQueue: List<MediaItem> = emptyList()
     private var pendingConfig: AudioConfig? = null
     private val _appliedAudioConfig = MutableStateFlow<AudioConfig?>(null)
     val appliedAudioConfig: StateFlow<AudioConfig?> = _appliedAudioConfig.asStateFlow()
 
+    var onPlayerErrorCallback: ((androidx.media3.common.PlaybackException, String?, Long) -> Boolean)? = null
+
     private val listener = object : Player.Listener {
-        override fun onEvents(player: Player, events: Player.Events) = publish(player)
+        override fun onEvents(player: Player, events: Player.Events) {
+            val rebuildQueue = events.containsAny(
+                Player.EVENT_TIMELINE_CHANGED,
+                Player.EVENT_MEDIA_ITEM_TRANSITION,
+                Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
+            ) || cachedQueue.size != player.mediaItemCount
+            publish(player, rebuildQueue = rebuildQueue)
+            syncTickerState(player)
+        }
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying && _state.value.error != null) {
+                _state.value = _state.value.copy(error = null)
+            }
+            controller?.let(::syncTickerState)
+        }
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            controller?.let(::syncTickerState)
+        }
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-            _state.value = _state.value.copy(error = error.localizedMessage)
+            controller?.let(::syncTickerState)
+            val currentUri = controller?.currentMediaItem?.mediaId
+            val currentPos = controller?.currentPosition?.coerceAtLeast(0L) ?: 0L
+            val handled = onPlayerErrorCallback?.invoke(error, currentUri, currentPos) == true
+            if (!handled) {
+                _state.value = _state.value.copy(error = formatPlaybackError(error))
+            }
+        }
+    }
+
+    private fun formatPlaybackError(error: androidx.media3.common.PlaybackException): String {
+        val codeName = error.errorCodeName
+        return when {
+            codeName.contains("BAD_HTTP_STATUS") || codeName.contains("IO_UNSPECIFIED") ->
+                "Stream expired or blocked by server — tap play to refresh"
+            codeName.contains("NETWORK_CONNECTION") || codeName.contains("TIMEOUT") ->
+                "Network connection failed — check your internet"
+            codeName.contains("PARSING_CONTAINER") || codeName.contains("DECODING") ->
+                "Unsupported audio stream format"
+            else -> error.localizedMessage?.takeUnless { it.equals("Source error", true) }
+                ?: "Playback failed ($codeName)"
         }
     }
 
@@ -68,9 +108,9 @@ class PlaybackConnection(
                     .onSuccess { mediaController ->
                         controller = mediaController
                         mediaController.addListener(listener)
-                        publish(mediaController)
+                        publish(mediaController, rebuildQueue = true)
                         pendingConfig?.let(::applyAudioConfig)
-                        startTicker()
+                        syncTickerState(mediaController)
                     }
                     .onFailure { _state.value = _state.value.copy(error = it.localizedMessage) }
             },
@@ -87,14 +127,15 @@ class PlaybackConnection(
     var onExplicitSessionStart: ((anchorUri: String) -> Unit)? = null
     var onExplicitPlayNext: ((uris: List<String>) -> Unit)? = null
 
-    fun play(track: Track, queue: List<Track>, notifySessionReset: Boolean = true) {
+    fun play(track: Track, queue: List<Track>, notifySessionReset: Boolean = true, startPositionMs: Long = 0L) {
         if (notifySessionReset) {
             onExplicitSessionStart?.invoke(track.uri)
         }
         val player = controller ?: return
         val items = queue.map { it.toMediaItem() }
         val index = queue.indexOfFirst { it.uri == track.uri }.coerceAtLeast(0)
-        player.setMediaItems(items, index, 0L)
+        _state.value = _state.value.copy(error = null)
+        player.setMediaItems(items, index, startPositionMs.coerceAtLeast(0L))
         player.prepare()
         player.play()
         publish(player)
@@ -212,8 +253,10 @@ class PlaybackConnection(
         MediaController.releaseFuture(controllerFuture)
     }
 
-    private fun publish(player: Player) {
-        val queue = List(player.mediaItemCount) { player.getMediaItemAt(it) }
+    private fun publish(player: Player, rebuildQueue: Boolean = true) {
+        if (rebuildQueue || cachedQueue.size != player.mediaItemCount) {
+            cachedQueue = List(player.mediaItemCount) { player.getMediaItemAt(it) }
+        }
         _state.value = PlaybackUiState(
             connected = true,
             currentMediaItem = player.currentMediaItem,
@@ -223,32 +266,37 @@ class PlaybackConnection(
             bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0),
             shuffleEnabled = player.shuffleModeEnabled,
             repeatMode = player.repeatMode,
-            queue = queue,
+            queue = cachedQueue,
             currentIndex = player.currentMediaItemIndex.coerceAtLeast(0),
             playbackSpeed = player.playbackParameters.speed.takeIf { it > 0.1f } ?: 1.0f,
             error = _state.value.error,
         )
     }
 
+    private fun syncTickerState(player: Player) {
+        val shouldTick = player.isPlaying || player.playbackState == Player.STATE_BUFFERING
+        if (shouldTick) {
+            startTicker()
+        } else {
+            ticker?.cancel()
+            ticker = null
+        }
+    }
+
     private fun startTicker() {
-        ticker?.cancel()
+        if (ticker?.isActive == true) return
         ticker = scope.launch(Dispatchers.Main.immediate) {
             while (isActive) {
-                controller?.let(::publish)
-                // Anchor interval: 250 ms while playing, 1 s while paused.
-                //
-                // LyricsClock interpolates position at the Compose frame cadence
-                // (typically 60 fps / 16.7 ms) using the last anchor from here.
-                // At 250 ms re-anchor frequency, worst-case drift before the next
-                // anchor is < 5 ms at 1× speed — well within perceptible threshold.
-                //
-                // Raising this to 100–150 ms would reduce drift but also increases
-                // Binder/IPC traffic on every frame. Hardware testing on a live
-                // device is required before narrowing this interval; the theoretical
-                // smoothness gain is negligible given that LyricsClock already
-                // interpolates. No hardware evidence justifies a change at this time.
-                delay(if (controller?.isPlaying == true) 250 else 1_000)
+                val player = controller ?: break
+                val playing = player.isPlaying
+                val buffering = player.playbackState == Player.STATE_BUFFERING
+                if (!playing && !buffering) break
+                publish(player, rebuildQueue = false)
+                // Anchor interval: 250 ms while playing (LyricsClock interpolates between anchors),
+                // 500 ms while buffering; ticker stops completely when paused/idle.
+                delay(if (playing) 250L else 500L)
             }
+            ticker = null
         }
     }
 

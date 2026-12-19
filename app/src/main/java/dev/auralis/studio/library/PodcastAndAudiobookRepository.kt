@@ -647,12 +647,19 @@ class PodcastAndAudiobookRepository(
             return ""
         }
 
+        @Volatile
+        private var cachedYtDlpEngine: ChaquopyYtDlpEngine? = null
+
         fun extractCaptionsViaYtDlp(
             context: Context,
             videoId: String,
         ): List<YouTubeCaptionsClient.CaptionTrackInfo> {
             return runCatching {
-                val engine = ChaquopyYtDlpEngine(context.applicationContext)
+                val engine = cachedYtDlpEngine ?: synchronized(this) {
+                    cachedYtDlpEngine ?: ChaquopyYtDlpEngine(context.applicationContext).also {
+                        cachedYtDlpEngine = it
+                    }
+                }
                 val rawJson = engine.extractSubtitlesJson("https://www.youtube.com/watch?v=$videoId")
                 val root = Json { ignoreUnknownKeys = true; isLenient = true }.parseToJsonElement(rawJson).jsonObject
                 val ok = root["success"]?.jsonPrimitive?.contentOrNull == "true"
@@ -666,6 +673,7 @@ class PodcastAndAudiobookRepository(
                         baseUrl = url,
                         lang = lang,
                         isArabic = lang.startsWith("ar", ignoreCase = true),
+                        isAsr = obj["isAuto"]?.jsonPrimitive?.contentOrNull == "true",
                     )
                 }
             }.getOrElse { emptyList() }

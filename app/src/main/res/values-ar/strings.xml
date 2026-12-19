@@ -625,4 +625,18 @@
     <string name="discovery_empty">استمع إلى بعض المقاطع لتظهر خلطاتك اليومية ورفوف الاكتشاف.</string>
     <string name="lyrics_word_by_word">كلمة بكلمة</string>
     <string name="lyrics_resume_sync">متابعة التزامن</string>
+    <string name="updates_section_title">تحديثات GitHub</string>
+    <string name="update_auto_check">التحقق التلقائي من التحديثات</string>
+    <string name="update_auto_check_summary">تنبيهك عند توفر إصدار جديد مع رابط التحميل من GitHub</string>
+    <string name="update_check_now">التحقق من التحديثات</string>
+    <string name="update_checking">جارٍ الفحص في GitHub…</string>
+    <string name="update_up_to_date">أنت على آخر إصدار (v%1$s)</string>
+    <string name="update_available_title">يتوفر تحديث جديد</string>
+    <string name="update_github_link_label">رابط الإصدار على GitHub</string>
+    <string name="update_copy_link">نسخ الرابط</string>
+    <string name="update_link_copied">تم نسخ رابط التحديث</string>
+    <string name="update_download_action">فتح وتحميل</string>
+    <string name="update_skip_version">تخطي</string>
+    <string name="update_later">لاحقاً</string>
+    <string name="update_check_failed">تعذر فحص التحديثات: %1$s</string>
 </resources>

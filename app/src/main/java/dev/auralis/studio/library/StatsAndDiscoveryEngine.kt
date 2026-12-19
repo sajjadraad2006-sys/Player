@@ -603,30 +603,49 @@ class StatsAndDiscoveryEngine(
             }
             .take(limitPerPlaylist)
 
-        // 4. Late Night Chill
+        // 4. Late Night Chill (exclude high-energy club/remix cuts even if >= 4:00)
         val chillKeywords = moodGenreCards.first { it.id == "chill" }.keywords +
             moodGenreCards.first { it.id == "focus" }.keywords
+        val energyKeywords = moodGenreCards.first { it.id == "energy" }.keywords
         val lateNightTracks = allTracks
             .filter { track ->
                 val hay = "${track.title} ${track.artist} ${track.album}".lowercase()
-                chillKeywords.any { hay.contains(it) } || track.durationMs >= 240_000L
+                val hasChill = chillKeywords.any { hay.contains(it) }
+                val hasEnergy = energyKeywords.any { hay.contains(it) }
+                hasChill || (!hasEnergy && track.durationMs >= 240_000L)
             }
-            .sortedByDescending { track ->
-                val hay = "${track.title} ${track.artist}".lowercase()
-                chillKeywords.count { hay.contains(it) }
+            .sortedWith(
+                compareByDescending<Track> { track ->
+                    val hay = "${track.title} ${track.artist} ${track.album}".lowercase()
+                    chillKeywords.count { hay.contains(it) } * 3 +
+                        (if (track.uri in favorites) 2 else 0) +
+                        (if ((playCountByUri[track.uri] ?: 0) > 0) 1 else 0)
+                }.thenByDescending { playCountByUri[it.uri] ?: 0 }
+            )
+            .distinctBy { SmartRecommendationEngine.normalizeSongKey(it.title) }
+            .let { list ->
+                SmartRecommendationEngine.interleaveByArtist(
+                    list.map { it to SmartRecommendationEngine.normalizeArtistKey(it.artist) },
+                    maxConsecutiveSameArtist = 2,
+                )
             }
             .take(limitPerPlaylist)
 
         // 5. High Energy
-        val energyKeywords = moodGenreCards.first { it.id == "energy" }.keywords
         val highEnergyTracks = allTracks
             .filter { track ->
                 val hay = "${track.title} ${track.artist} ${track.album}".lowercase()
                 energyKeywords.any { hay.contains(it) }
             }
+            .sortedByDescending { track ->
+                val hay = "${track.title} ${track.artist} ${track.album}".lowercase()
+                energyKeywords.count { hay.contains(it) } * 3 + (playCountByUri[track.uri] ?: 0)
+            }
             .ifEmpty {
                 allTracks.filter { it.durationMs in 90_000L..235_000L }
+                    .sortedByDescending { playCountByUri[it.uri] ?: 0 }
             }
+            .distinctBy { SmartRecommendationEngine.normalizeSongKey(it.title) }
             .take(limitPerPlaylist)
 
         // 6. Offline Ready
@@ -636,16 +655,23 @@ class StatsAndDiscoveryEngine(
             }
             .take(limitPerPlaylist)
 
-        // 7. Artist Spotlight
-        val spotlightArtist = allTracks
+        // 7. Artist Spotlight (normalized artist grouping eliminates "- Topic"/casing duplicates)
+        val spotlightGroup = allTracks
             .filter { it.artist.isNotBlank() && !it.artist.equals("<unknown>", true) && !it.artist.equals("Unknown Artist", true) }
-            .groupBy { it.artist.trim() }
+            .groupBy { SmartRecommendationEngine.normalizeArtistKey(it.artist) }
+            .filterKeys { it.isNotBlank() }
             .maxByOrNull { (_, list) ->
-                list.sumOf { (playCountByUri[it.uri] ?: 0) * 10 + 1 }
+                list.sumOf { (playCountByUri[it.uri] ?: 0) * 10 + (if (it.uri in favorites) 12 else 0) + 1 }
             }
-            ?.key
-        val spotlightTracks = if (spotlightArtist != null) {
-            allTracks.filter { it.artist.trim().equals(spotlightArtist, ignoreCase = true) }.take(limitPerPlaylist)
+        val spotlightArtist = spotlightGroup?.value?.minByOrNull { it.artist.trim().length }?.artist?.trim()
+        val spotlightTracks = if (spotlightGroup != null) {
+            spotlightGroup.value
+                .sortedWith(
+                    compareByDescending<Track> { playCountByUri[it.uri] ?: 0 }
+                        .thenByDescending { it.uri in favorites }
+                )
+                .distinctBy { SmartRecommendationEngine.normalizeSongKey(it.title) }
+                .take(limitPerPlaylist)
         } else {
             emptyList()
         }

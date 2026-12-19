@@ -242,6 +242,9 @@ data class PortableTrackEntry(
     val uri: String = "",
     val durationMs: Long = 0L,
     val isrc: String = "",
+    val artworkUrl: String = "",
+    val provider: String = "",
+    val providerTrackId: String = "",
 )
 
 @Immutable
