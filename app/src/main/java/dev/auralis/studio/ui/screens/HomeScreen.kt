@@ -1054,15 +1054,15 @@ fun HomeScreen(
             }
         }
 
-            // Floating Shuffle Action (matching user screenshot with vibrant yellow FAB)
+            // Floating Shuffle Action matching active theme palette
             if (selectedPlaylist == null && selectedCategory == null && tracks.size > 1 && layoutSettings.showFloatingShuffle) {
                 FloatingActionButton(
                     onClick = {
                         val shuffled = tracks.shuffled()
                         shuffled.firstOrNull()?.let { onPlay(it, shuffled) }
                     },
-                    containerColor = Color(0xFFFACC15),
-                    contentColor = Color(0xFF1E293B),
+                    containerColor = colors.primary,
+                    contentColor = colors.onPrimary,
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(end = 20.dp, bottom = 90.dp),

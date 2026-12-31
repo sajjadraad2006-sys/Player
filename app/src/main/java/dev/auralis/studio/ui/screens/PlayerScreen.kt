@@ -221,6 +221,8 @@ fun PlayerScreen(
     onLoadLyricsCandidates: () -> Unit = {},
     onSelectLyricsCandidate: (dev.auralis.studio.lyrics.LrclibTrack) -> Unit = {},
     onRequestLyricsTranslation: () -> Unit = {},
+    onForceRetranslateLyrics: () -> Unit = {},
+    isTranslatingLyrics: Boolean = false,
     onOpenRecommendations: () -> Unit = {},
     experienceUiPrefs: ExperienceUiPreferences = ExperienceUiPreferences(),
     onOpenCustomization: () -> Unit = {},
@@ -362,6 +364,8 @@ fun PlayerScreen(
                         onLoadCandidates       = onLoadLyricsCandidates,
                         onSelectCandidate      = onSelectLyricsCandidate,
                         onRequestTranslation   = onRequestLyricsTranslation,
+                        onForceRetranslate     = onForceRetranslateLyrics,
+                        isTranslating          = isTranslatingLyrics,
                         lyricsStyle            = experienceUiPrefs.lyricsStyle,
                         lyricsFontScale        = experienceUiPrefs.lyricsFontScale,
                     )
@@ -440,44 +444,22 @@ fun PlayerScreen(
                 }
             }
 
-            // Pull-down / swipe recommendations grabber bar (supports tap AND swipe up gesture)
+            // Compact swipe-up grabber handle for Smart Recommendations (no duplicate text pill)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .swipeUpToTrigger { onOpenRecommendations() }
                     .clickable { onOpenRecommendations() }
-                    .padding(bottom = 2.dp),
+                    .padding(top = 2.dp, bottom = 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center,
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(colors.surfaceVariant.copy(alpha = 0.35f))
-                        .padding(horizontal = 14.dp, vertical = 4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowUp,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(15.dp),
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Icon(
-                        imageVector = Icons.Default.AutoAwesome,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = stringResource(R.string.smart_recommendations),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.onSurfaceVariant,
-                        fontSize = 11.sp,
-                    )
-                }
+                        .width(42.dp)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(colors.onSurfaceVariant.copy(alpha = 0.35f)),
+                )
             }
         }
     }
@@ -606,6 +588,7 @@ private fun PlayerPage(
                                 Modifier
                                     .fillMaxWidth(if (experienceUiPrefs.playerSurfaceMode == PlayerSurfaceMode.SCROLLABLE) 0.74f else 0.82f)
                                     .aspectRatio(1f),
+                                highRes = true,
                             )
                         }
                     }
@@ -780,7 +763,7 @@ private fun PlayerPage(
                     onClick  = onOpenQuickAudio,
                 ) {
                     Row(
-                        Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -808,7 +791,7 @@ private fun PlayerPage(
                     onClick  = onQueueToggle,
                 ) {
                     Row(
-                        Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -830,13 +813,13 @@ private fun PlayerPage(
                         )
                     }
                 }
-                // Recommendations 3rd Button
+                // Recommendations 3rd Button (concise label so it never truncates)
                 GlassCard(
                     modifier = Modifier.weight(1f).bounceClick(),
                     onClick  = onOpenRecommendations,
                 ) {
                     Row(
-                        Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 10.dp, horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -848,7 +831,7 @@ private fun PlayerPage(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            stringResource(R.string.smart_recommendations),
+                            stringResource(R.string.for_you_short),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.onSurface,
@@ -872,7 +855,7 @@ private fun PlayerPage(
                     onClick = onOpenDualDeck,
                 ) {
                     Row(
-                        Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -898,7 +881,7 @@ private fun PlayerPage(
                     onClick = onOpenEqualizer8D,
                 ) {
                     Row(
-                        Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -924,7 +907,7 @@ private fun PlayerPage(
                     onClick = onOpenCustomization,
                 ) {
                     Row(
-                        Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -950,7 +933,7 @@ private fun PlayerPage(
                     onClick = onOpenFeaturesHub,
                 ) {
                     Row(
-                        Modifier.padding(vertical = 8.dp, horizontal = 4.dp),
+                        Modifier.fillMaxWidth().padding(vertical = 8.dp, horizontal = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -1122,6 +1105,8 @@ private fun LyricsPage(
     onLoadCandidates: () -> Unit,
     onSelectCandidate: (dev.auralis.studio.lyrics.LrclibTrack) -> Unit,
     onRequestTranslation: () -> Unit = {},
+    onForceRetranslate: () -> Unit = {},
+    isTranslating: Boolean = false,
     lyricsStyle: LastWaveLyricsStyle = LastWaveLyricsStyle.FLOW,
     lyricsFontScale: Float = 1.0f,
 ) {
@@ -1429,24 +1414,55 @@ private fun LyricsPage(
                         }
                     }
 
-                    val hasTranslations = lyrics.lines.any { !it.translation.isNullOrBlank() }
-                    IconButton(
-                        onClick = {
-                            if (!hasTranslations) {
-                                onSetShowTranslation(true)
-                                onRequestTranslation()
-                            } else {
-                                onSetShowTranslation(!showTranslation)
+                    val hasMissingTranslations = lyrics.lines.any { line ->
+                        line.translation.isNullOrBlank() &&
+                            line.text.isNotBlank() &&
+                            !(line.text.startsWith("[") && line.text.endsWith("]")) &&
+                            !dev.auralis.studio.lyrics.LyricsMetadataNormalizer.isArabic(line.text)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val hasAnyTranslation = lyrics.lines.any { !it.translation.isNullOrBlank() }
+                        if (hasAnyTranslation && !isTranslating) {
+                            TextButton(
+                                onClick = {
+                                    onSetShowTranslation(true)
+                                    onForceRetranslate()
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    stringResource(R.string.force_retranslate),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
                             }
-                        },
-                        modifier = Modifier.size(34.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Translate,
-                            contentDescription = stringResource(R.string.lyrics_translation_title),
-                            tint = if (showTranslation) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.55f),
-                            modifier = Modifier.size(18.dp),
-                        )
+                        }
+                        IconButton(
+                            enabled = !isTranslating,
+                            onClick = {
+                                if (hasMissingTranslations) {
+                                    onSetShowTranslation(true)
+                                    onRequestTranslation()
+                                } else {
+                                    onSetShowTranslation(!showTranslation)
+                                }
+                            },
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            if (isTranslating) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = colors.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Translate,
+                                    contentDescription = stringResource(R.string.lyrics_translation_title),
+                                    tint = if (showTranslation) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.55f),
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                     }
                 }
 

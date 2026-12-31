@@ -441,6 +441,11 @@ fun BitChordExperienceRoot(
                                         onStartSmartRadio = { viewModel.startSmartRadio(seedTrack = currentTrack) },
                                         onPlayNextLocal = viewModel::playNext,
                                         onPlayNextOnline = viewModel::playNext,
+                                        onHideItem = viewModel::hideDiscoveryItem,
+                                        onHideArtist = viewModel::hideDiscoveryArtist,
+                                        onDownloadMix = viewModel::downloadDiscoveryMix,
+                                        hiddenCount = viewModel.hiddenDiscoveryCount.collectAsStateWithLifecycle().value,
+                                        onClearHidden = viewModel::clearHiddenDiscovery,
                                         accentColor = bcColors.accentRed,
                                         cardColor = bcColors.surfaceVariant,
                                         textColor = bcColors.onBackground,
@@ -746,6 +751,11 @@ fun BitChordExperienceRoot(
                         }
                     },
                     onCheckForUpdates = { viewModel.checkForUpdates(manual = true) },
+                    geminiApiKey = viewModel.geminiApiKey.collectAsStateWithLifecycle().value,
+                    onSetGeminiApiKey = viewModel::setGeminiApiKey,
+                    onRestoreMissingCovers = viewModel::restoreMissingCovers,
+                    onExportPersonalBackup = viewModel::exportPersonalBackup,
+                    onImportPersonalBackup = viewModel::importPersonalBackup,
                     onOpenSnakeGame = { showSnakeGame = true },
                     onOpenCustomization = { showCustomization = true },
                     onOpenFeaturesHub = { showFeaturesHub = true },
@@ -1029,13 +1039,15 @@ fun BitChordExperienceRoot(
                     signalStages.forEach { st ->
                         add("[Signal] ${st.stageName}: ${st.title} — ${st.detail}")
                     }
-                    playbackState.error?.let { add("[ERROR] Playback error: $it") }
+                    playbackState.error?.let { add("[ERR] Playback error: $it") }
+                    addAll(viewModel.diagnosticsLogs.value)
                 }
             }
             RescueDiagnosticsDialog(
                 logs = logs,
                 backupJson = diagnosticsBackupJson,
                 onDismiss = { showDiagnosticsDialog = false },
+                onClearLogs = viewModel::clearDiagnosticsLogs,
             )
         }
 

@@ -44,7 +44,7 @@ data class HomeLayoutSettings(
 )
 
 data class ThemeSettings(
-    val style: ThemeStyle = ThemeStyle.GLASS,
+    val style: ThemeStyle = ThemeStyle.DYNAMIC_ART,
     val appearance: AppearanceMode = AppearanceMode.SYSTEM,
     val accentArgb: Long = 0xFFA78BFA,
     val secondaryArgb: Long = 0xFF38BDF8,
@@ -83,6 +83,6 @@ object ThemeModeResolver {
         "CLASSIC" -> ThemeStyle.MATERIAL
         "MIDNIGHT_PURPLE" -> ThemeStyle.AURORA
         "RETRO_VINYL" -> ThemeStyle.RETRO_SYNTH
-        else -> value?.let { stored -> ThemeStyle.entries.firstOrNull { it.name == stored } } ?: ThemeStyle.GLASS
+        else -> value?.let { stored -> ThemeStyle.entries.firstOrNull { it.name == stored } } ?: ThemeStyle.DYNAMIC_ART
     }
 }

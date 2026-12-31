@@ -48,7 +48,7 @@ data class SavedPlaylistTrackMeta(
             mimeType = null,
             sizeBytes = 0L,
             customArtworkUri = artworkUrl.takeIf { it.isNotBlank() }
-                ?: extractYouTubeVideoId(uri)?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" },
+                ?: extractYouTubeVideoId(uri)?.let { "https://i.ytimg.com/vi/$it/maxresdefault.jpg" },
         )
     }
 
@@ -63,7 +63,7 @@ data class SavedPlaylistTrackMeta(
             artist = artist.ifBlank { "YouTube" },
             album = album,
             durationMs = durationMs,
-            artworkUrl = artworkUrl.ifBlank { "https://i.ytimg.com/vi/$ytId/hqdefault.jpg" },
+            artworkUrl = artworkUrl.ifBlank { "https://i.ytimg.com/vi/$ytId/maxresdefault.jpg" },
             sourceUrl = "https://www.youtube.com/watch?v=$ytId",
             streamAllowed = false,
             downloadAllowed = true,
@@ -75,7 +75,7 @@ data class SavedPlaylistTrackMeta(
         fun fromTrack(track: Track): SavedPlaylistTrackMeta {
             val ytId = extractYouTubeVideoId(track.uri)
             val art = (track.customArtworkUri ?: track.artworkUri).orEmpty()
-                .ifBlank { ytId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }.orEmpty() }
+                .ifBlank { ytId?.let { "https://i.ytimg.com/vi/$it/maxresdefault.jpg" }.orEmpty() }
             return SavedPlaylistTrackMeta(
                 uri = track.uri,
                 title = track.title.ifBlank { track.displayName },
@@ -91,7 +91,7 @@ data class SavedPlaylistTrackMeta(
         fun fromPortableEntry(entry: PortableTrackEntry): SavedPlaylistTrackMeta {
             val ytId = entry.providerTrackId.takeIf { it.isNotBlank() } ?: extractYouTubeVideoId(entry.uri)
             val art = entry.artworkUrl.ifBlank {
-                ytId?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }.orEmpty()
+                ytId?.let { "https://i.ytimg.com/vi/$it/maxresdefault.jpg" }.orEmpty()
             }
             return SavedPlaylistTrackMeta(
                 uri = entry.uri,

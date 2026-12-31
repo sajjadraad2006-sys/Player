@@ -350,6 +350,25 @@ class LyricsRepository(
     }
 
     /**
+     * Low-priority background prefetch for the upcoming track so lyrics and saved/fresh
+     * translations are ready instantaneously when playback advances.
+     */
+    suspend fun prefetchLyricsAndTranslation(
+        track: Track,
+        targetLang: String = "ar",
+        translateIfOnline: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
+        runCatching {
+            val resolved = resolve(track, forceRefresh = false, translateToArabic = false)
+            if (resolved.lines.isEmpty()) return@runCatching
+            val withCache = applyCachedTranslation(track, resolved, targetLang)
+            if (translateIfOnline && isNetworkAvailable() && withCache.lines.any { it.translation.isNullOrBlank() }) {
+                translateLyricsForTrack(track, withCache, targetLang = targetLang, forceRefresh = false)
+            }
+        }
+    }
+
+    /**
      * Translates lines of [lyrics] into [targetLang], preserving timestamps and word timings.
      * When [cacheKey] is provided, checks in-memory + disk JSON cache first for instant (0ms) reload.
      */

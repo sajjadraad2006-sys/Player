@@ -87,6 +87,7 @@ class SettingsRepository(private val context: Context) : ExperiencePreferenceSto
         val downloadQuality = stringPreferencesKey("download_quality")
         val youtubeApiKey = stringPreferencesKey("youtube_api_key")
         val geminiApiKey = stringPreferencesKey("gemini_api_key")
+        val translationTargetLang = stringPreferencesKey("lyrics_translation_target_lang")
         val homeLayoutStyle = stringPreferencesKey("home_layout_style")
         val homeShowCategories = booleanPreferencesKey("home_show_categories")
         val homeShowPlaylists = booleanPreferencesKey("home_show_playlists")
@@ -337,6 +338,17 @@ class SettingsRepository(private val context: Context) : ExperiencePreferenceSto
         context.settingsDataStore.edit { preferences ->
             if (key.isBlank()) preferences.remove(Keys.geminiApiKey)
             else preferences[Keys.geminiApiKey] = key.trim()
+        }
+    }
+
+    val translationTargetLang: Flow<String> = context.settingsDataStore.data.map { preferences ->
+        preferences[Keys.translationTargetLang]?.takeIf { it.isNotBlank() } ?: "ar"
+    }
+
+    suspend fun setTranslationTargetLang(langCode: String) {
+        val clean = langCode.trim().lowercase().ifBlank { "ar" }
+        context.settingsDataStore.edit { preferences ->
+            preferences[Keys.translationTargetLang] = clean
         }
     }
 
@@ -615,7 +627,7 @@ private data class SettingsBackupSnapshot(
     val selectedExperience: String = AppExperience.LYRUNE.id,
     val experienceUiPrefs: ExperienceUiPreferences = ExperienceUiPreferences(),
     val appDisplayName: String = "",
-    val themeStyle: String = ThemeStyle.GLASS.name,
+    val themeStyle: String = ThemeStyle.DYNAMIC_ART.name,
     val appearance: String = AppearanceMode.SYSTEM.name,
     val accentArgb: Long = 0xFFA78BFA,
     val secondaryArgb: Long = 0xFF38BDF8,

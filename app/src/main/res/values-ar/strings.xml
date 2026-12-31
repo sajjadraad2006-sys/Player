@@ -641,4 +641,27 @@
     <string name="update_skip_version">تخطي</string>
     <string name="update_later">لاحقاً</string>
     <string name="update_check_failed">تعذر فحص التحديثات: %1$s</string>
+    <string name="for_you_short">لك</string>
+    <string name="refresh_cover_art">تحميل الغلاف مجدداً</string>
+    <string name="restore_missing_covers">استعادة الأغلفة المفقودة</string>
+    <string name="restore_missing_covers_summary">يعيد تحميل أغلفة عالية الدقة للأغاني التي فقدت صورتها ويدمجها داخل ملفات ‎.m4a/‎.mp3 حتى لا تنحذف عند إعادة التثبيت.</string>
+    <string name="restoring_covers">جارٍ استعادة الأغلفة…</string>
+    <string name="cover_art_updated">تم تحديث الغلاف</string>
+    <string name="cover_art_not_found">تعذر العثور على غلاف لهذه الأغنية</string>
+    <string name="covers_restored_count">تمت استعادة %1$d غلاف</string>
+    <string name="translation_no_lyrics_yet">شغّل أغنية تحتوي على كلمات أولاً</string>
+    <string name="translation_offline_no_cache">لا يوجد إنترنت ولا توجد ترجمة محفوظة لهذه الأغنية</string>
+    <string name="translation_failed">فشلت الترجمة — تحقق من الاتصال وجرب مرة أخرى</string>
+    <string name="translating_lyrics">جارٍ ترجمة الكلمات…</string>
+    <string name="force_retranslate">إعادة الترجمة</string>
+    <string name="translation_target_language">لغة الترجمة</string>
+    <string name="backup_exported">تم حفظ النسخة الاحتياطية في Documents/Lyrune</string>
+    <string name="backup_imported">تمت استعادة %1$d عنصر من النسخة الاحتياطية</string>
+    <string name="backup_failed">فشلت عملية النسخ الاحتياطي</string>
+    <string name="backup_export_btn">تصدير نسخة احتياطية</string>
+    <string name="backup_import_btn">استعادة نسخة احتياطية</string>
+    <string name="discovery_item_hidden">تم الإخفاء من الخلطات</string>
+    <string name="discovery_artist_hidden">لن نقترح %1$s مجدداً</string>
+    <string name="batch_download_started">تمت إضافة %1$d مقطع للتحميل</string>
+    <string name="auto_skipping_unavailable">تم تخطي مقطع غير متاح: %1$s</string>
 </resources>

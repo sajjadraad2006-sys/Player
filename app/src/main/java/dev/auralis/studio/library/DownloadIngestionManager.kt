@@ -71,7 +71,19 @@ class DownloadIngestionManager(
     /** In-process ownership of DownloadKeys so only one job runs per key. */
     private val activeKeys = MutableSet<String>()
     private val activeRecordings = MutableSet<String>()
+    private val pausedKeys = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val startMutex = Mutex()
+
+    fun pauseDownload(downloadKey: String) {
+        pausedKeys.add(downloadKey)
+        dev.auralis.studio.core.RuntimeDiagnosticsLog.info("Download", "Pause requested for $downloadKey")
+    }
+
+    fun resumeDownloadFlag(downloadKey: String) {
+        pausedKeys.remove(downloadKey)
+    }
+
+    fun isPaused(downloadKey: String): Boolean = downloadKey in pausedKeys
 
     /** Tolerance when comparing local duration to the catalog's expected full duration. */
     private fun durationToleranceMs(expectedMs: Long): Long =
@@ -291,14 +303,16 @@ class DownloadIngestionManager(
                 else bufferedInput?.bufferedReader(Charsets.UTF_8)?.readText()
             } else null
 
+            // Peek first HLS segment magic bytes when playlist itself doesn't explicitly declare fMP4
+            val firstHlsSegmentBytes = if (isHls && hlsPlaylistText != null &&
+                !hlsPlaylistText.contains(".m4s", ignoreCase = true) &&
+                !hlsPlaylistText.contains("EXT-X-MAP", ignoreCase = true)
+            ) {
+                peekFirstHlsSegmentBytes(hlsPlaylistText, downloadUrl, request.httpHeaders, resolvedUa)
+            } else null
+
             val formatInfo = if (isHls) {
-                if (hlsPlaylistText?.contains(".m4s", ignoreCase = true) == true ||
-                    hlsPlaylistText?.contains("EXT-X-MAP", ignoreCase = true) == true
-                ) {
-                    AudioFormatInfo("m4a", "audio/mp4")
-                } else {
-                    AudioFormatInfo("aac", "audio/aac")
-                }
+                detectHlsSegmentFormat(hlsPlaylistText.orEmpty(), firstHlsSegmentBytes)
             } else {
                 detectAudioFormat(contentType, downloadUrl, headerSample)
             }
@@ -312,6 +326,9 @@ class DownloadIngestionManager(
             var localUri: Uri? = null
 
             val writeStream: suspend (OutputStream) -> Long = { out ->
+                if (isPaused(request.downloadKey)) {
+                    throw IllegalStateException("Download paused by user")
+                }
                 if (isHls && hlsPlaylistText != null) {
                     downloadHlsPlaylistToStream(
                         playlistText = hlsPlaylistText,
@@ -457,31 +474,50 @@ class DownloadIngestionManager(
 
             var localArtworkPath: String = request.artworkUrl.orEmpty()
             val artUrl = request.artworkUrl.orEmpty()
+            var downloadedArtBytes: ByteArray? = null
             if (artUrl.isNotBlank() && (artUrl.startsWith("http://") || artUrl.startsWith("https://"))) {
                 runCatching {
                     val coversDir = File(context.filesDir, "covers").apply { if (!exists()) mkdirs() }
-                    val coverFile = File(coversDir, "$rowId.jpg")
-                    val artReq = okhttp3.Request.Builder()
-                        .url(artUrl)
-                        .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
-                        .build()
-                    val artBytes = artworkClient.newCall(artReq).execute().use { resp ->
-                        if (resp.isSuccessful) resp.body?.bytes() else null
+                    val candidateUrls = buildList {
+                        val ytId = CoverArtManager.extractYouTubeIdFromUrl(artUrl)
+                        if (!ytId.isNullOrBlank()) {
+                            addAll(CoverArtManager.youTubeThumbnailCandidates(ytId))
+                        }
+                        add(artUrl)
+                    }.distinct()
+                    var artBytes: ByteArray? = null
+                    for (candidateUrl in candidateUrls) {
+                        val artReq = okhttp3.Request.Builder()
+                            .url(candidateUrl)
+                            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                            .build()
+                        val fetched = runCatching {
+                            artworkClient.newCall(artReq).execute().use { resp ->
+                                if (resp.isSuccessful) resp.body?.bytes() else null
+                            }
+                        }.getOrNull()
+                        if (fetched != null && EmbeddedArtworkWriter.isValidImage(fetched)) {
+                            artBytes = fetched
+                            break
+                        }
                     }
                     if (artBytes != null && artBytes.isNotEmpty()) {
+                        downloadedArtBytes = artBytes
+                        val coverExt = if (EmbeddedArtworkWriter.isPng(artBytes)) "png" else "jpg"
+                        val coverFile = File(coversDir, "$rowId.$coverExt")
                         coverFile.writeBytes(artBytes)
                         if (coverFile.length() > 0) {
                             localArtworkPath = Uri.fromFile(coverFile).toString()
                         }
 
-                        // PERSIST COMPANION COVER TO EXTERNAL STORAGE (Survives app uninstallation)
+                        // PERSIST VIA SCOPED-STORAGE MediaStore.Images.Media (Pictures/Lyrune) for non-embeddable formats
                         val baseName = fileName.substringBeforeLast('.')
-                        val musicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
-                        val lyruneDir = File(musicDir, "Lyrune").apply { if (!exists()) mkdirs() }
-                        val publicCover = File(lyruneDir, "$baseName.cover.jpg")
-                        runCatching {
-                            publicCover.writeBytes(artBytes)
-                            MediaScannerConnection.scanFile(context, arrayOf(publicCover.absolutePath), arrayOf("image/jpeg"), null)
+                        val publicUri = CoverArtManager.savePublicMediaStoreCover(context, baseName, artBytes)
+                        if (localArtworkPath.isBlank() && !publicUri.isNullOrBlank()) {
+                            localArtworkPath = publicUri
+                        }
+                        if (localArtworkPath.isNotBlank()) {
+                            CoverArtManager.saveRestoredCoverMapping(context, finalUriStr, fileName, localArtworkPath)
                         }
 
                         // Also persist to custom SAF directory if applicable
@@ -489,7 +525,7 @@ class DownloadIngestionManager(
                             runCatching {
                                 val treeUri = Uri.parse(customFolderUri)
                                 val docTree = DocumentFile.fromTreeUri(context, treeUri)
-                                val coverDoc = docTree?.createFile("image/jpeg", "$baseName.cover.jpg")
+                                val coverDoc = docTree?.createFile("image/jpeg", "$baseName.cover.$coverExt")
                                 coverDoc?.let { doc ->
                                     context.contentResolver.openOutputStream(doc.uri)?.use { out ->
                                         out.write(artBytes)
@@ -499,6 +535,21 @@ class DownloadIngestionManager(
                         }
                     }
                 }
+            }
+
+            // EMBED TITLE/ARTIST/ALBUM + COVER ART DIRECTLY INTO .m4a / .mp3 (Survives uninstall & works in any player!)
+            runCatching {
+                val targetUri = localUri ?: Uri.parse(finalUriStr)
+                EmbeddedArtworkWriter.embedMetadataAndCover(
+                    context = context,
+                    uri = targetUri,
+                    imageBytes = downloadedArtBytes,
+                    metadata = EmbeddedTrackMetadata(
+                        title = resolvedTitle ?: request.title,
+                        artist = resolvedArtist,
+                        album = resolvedAlbum,
+                    ),
+                )
             }
 
             downloadsDao.markCompleted(
@@ -537,6 +588,10 @@ class DownloadIngestionManager(
 
             return Result.success(resolvedTrack)
         } catch (e: Exception) {
+            dev.auralis.studio.core.RuntimeDiagnosticsLog.error(
+                "Download",
+                "Failed '${request.title}': ${e.javaClass.simpleName}: ${e.localizedMessage}",
+            )
             downloadsDao.updateStatus(rowId, DownloadStatus.FAILED.name, e.localizedMessage ?: "Download failed")
             return Result.failure(e)
         }
@@ -785,6 +840,9 @@ class DownloadIngestionManager(
                     }
                 }
             }
+            if (isPaused(baseRequest.url.toString())) {
+                throw IllegalStateException("Download paused by user")
+            }
             idx += batch.size
         }
         bufferedOut.flush()
@@ -870,6 +928,16 @@ class DownloadIngestionManager(
             val req = Request.Builder()
                 .url(segUrl)
                 .header("User-Agent", userAgent)
+                .apply {
+                    headers.forEach { (k, v) ->
+                        if (!k.equals("Cookie", true) && !k.equals("Authorization", true) &&
+                            !k.equals("Range", true) && !k.equals("User-Agent", true) &&
+                            !k.equals("Sec-Fetch-Mode", true)
+                        ) {
+                            header(k, v)
+                        }
+                    }
+                }
                 .build()
             okHttpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) throw IllegalStateException("HLS segment failed: code ${resp.code}")
@@ -924,7 +992,69 @@ class DownloadIngestionManager(
         return totalRead
     }
 
+    private fun peekFirstHlsSegmentBytes(
+        playlistText: String,
+        baseUrl: String,
+        headers: Map<String, String>,
+        userAgent: String,
+    ): ByteArray? = runCatching {
+        val base = java.net.URI(baseUrl)
+        val firstRef = playlistText.lines()
+            .map { it.trim() }
+            .firstOrNull { line ->
+                line.startsWith("#EXT-X-MAP:") || (line.isNotBlank() && !line.startsWith("#"))
+            } ?: return@runCatching null
+        val segRef = if (firstRef.startsWith("#EXT-X-MAP:")) {
+            Regex("URI=\"([^\"]+)\"").find(firstRef)?.groupValues?.getOrNull(1) ?: return@runCatching null
+        } else firstRef
+        val segUrl = runCatching { base.resolve(segRef).toString() }.getOrDefault(segRef)
+        val req = Request.Builder()
+            .url(segUrl)
+            .header("User-Agent", userAgent)
+            .header("Range", "bytes=0-2047")
+            .apply {
+                headers.forEach { (k, v) ->
+                    if (!k.equals("Cookie", true) && !k.equals("Authorization", true) &&
+                        !k.equals("Range", true) && !k.equals("User-Agent", true)
+                    ) {
+                        header(k, v)
+                    }
+                }
+            }
+            .build()
+        okHttpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return@use null
+            val raw = resp.body?.bytes() ?: return@use null
+            raw.copyOf(minOf(512, raw.size))
+        }
+    }.getOrNull()
+
     companion object {
+        fun detectHlsSegmentFormat(playlistText: String, firstSegmentBytes: ByteArray?): AudioFormatInfo {
+            if (playlistText.contains(".m4s", ignoreCase = true) ||
+                playlistText.contains("EXT-X-MAP", ignoreCase = true)
+            ) {
+                return AudioFormatInfo("m4a", "audio/mp4")
+            }
+            val bytes = firstSegmentBytes
+            if (bytes != null && bytes.size >= 8) {
+                val tag4 = String(bytes, 4, 4, Charsets.ISO_8859_1)
+                if (tag4 == "ftyp" || tag4 == "styp" || tag4 == "moof") {
+                    return AudioFormatInfo("m4a", "audio/mp4")
+                }
+                if (bytes[0] == 0x47.toByte() && (bytes.size < 189 || bytes[188] == 0x47.toByte())) {
+                    return AudioFormatInfo("ts", "video/mp2t")
+                }
+                if (bytes[0] == 'I'.code.toByte() && bytes[1] == 'D'.code.toByte() && bytes[2] == '3'.code.toByte()) {
+                    return AudioFormatInfo("aac", "audio/aac")
+                }
+                if (bytes[0] == 0xFF.toByte() && (bytes[1].toInt() and 0xF6) == 0xF0) {
+                    return AudioFormatInfo("aac", "audio/aac")
+                }
+            }
+            return AudioFormatInfo("aac", "audio/aac")
+        }
+
         fun detectAudioFormat(contentType: String?, url: String?, sampleBytes: ByteArray): AudioFormatInfo {
             val cleanType = contentType?.substringBefore(';')?.trim()?.lowercase() ?: ""
             val cleanUrl = url?.substringBefore('?')?.lowercase() ?: ""

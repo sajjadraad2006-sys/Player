@@ -270,6 +270,7 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                 }
                 audioPermissionGranted = audioNow
                 notificationPermissionGranted = hasNotificationPermissionNow()
+                viewModel.playback.forceSync()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -558,6 +559,11 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                                         onStartSmartRadio = { viewModel.startSmartRadio(seedTrack = currentTrack) },
                                         onPlayNextLocal = viewModel::playNext,
                                         onPlayNextOnline = viewModel::playNext,
+                                        onHideItem = viewModel::hideDiscoveryItem,
+                                        onHideArtist = viewModel::hideDiscoveryArtist,
+                                        onDownloadMix = viewModel::downloadDiscoveryMix,
+                                        hiddenCount = viewModel.hiddenDiscoveryCount.collectAsStateWithLifecycle().value,
+                                        onClearHidden = viewModel::clearHiddenDiscovery,
                                     )
                                 },
                             )
@@ -567,6 +573,7 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                                 playlists = playlists,
                                 completedDownloads = downloads,
                                 onDeleteDownload = viewModel::deleteDownloadedTrack,
+                                onRefreshTrackCover = viewModel::refreshTrackCover,
                                 playbackQueue = playback.queue,
                                 currentQueueIndex = playback.currentIndex,
                                 onMoveQueueItem = viewModel::moveQueueItem,
@@ -648,6 +655,11 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                                 onKeepSuspiciousFile = viewModel::keepSuspiciousFile,
                                 onRepairDownloadMetadata = viewModel::repairPlaceholderMetadata,
                                 metadataRepairMessage = viewModel.metadataRepairMessage.collectAsStateWithLifecycle().value,
+                                isRestoringCovers = viewModel.isRestoringCovers.collectAsStateWithLifecycle().value,
+                                coverRestoreMessage = viewModel.coverRestoreMessage.collectAsStateWithLifecycle().value,
+                                onRestoreMissingCovers = viewModel::restoreMissingCovers,
+                                onExportPersonalBackup = viewModel::exportPersonalBackup,
+                                onImportPersonalBackup = viewModel::importPersonalBackup,
                                 homeLayout = homeLayout,
                                 onHomeLayoutChange = viewModel::updateHomeLayout,
                                 appDisplayName = appDisplayName,
@@ -703,6 +715,8 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                                 },
                                 geminiApiKey = geminiApiKey,
                                 onGeminiApiKeyChange = viewModel::setGeminiApiKey,
+                                translationTargetLang = viewModel.translationTargetLang.collectAsStateWithLifecycle().value,
+                                onTranslationTargetLangChange = viewModel::setTranslationTargetLang,
                                 selectedExperience = selectedExperience,
                                 onSwitchExperience = { nextExp ->
                                     viewModel.switchExperience(nextExp, hostActivity, restartImmediately = true)
@@ -809,7 +823,9 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                         isSearchingLyricsCandidates = isSearchingLyricsCandidates,
                         onLoadLyricsCandidates = viewModel::loadLyricsCandidates,
                         onSelectLyricsCandidate = viewModel::selectLyricsCandidate,
-                        onRequestLyricsTranslation = viewModel::requestLyricsTranslation,
+                        onRequestLyricsTranslation = { viewModel.requestLyricsTranslation(forceRefresh = false) },
+                        onForceRetranslateLyrics = { viewModel.requestLyricsTranslation(forceRefresh = true) },
+                        isTranslatingLyrics = viewModel.isTranslatingLyrics.collectAsStateWithLifecycle().value,
                         onOpenRecommendations = { recommendationsVisible = true },
                         experienceUiPrefs   = experienceUiPrefs,
                         onOpenCustomization = { showLyruneCustomization = true },
@@ -1210,23 +1226,26 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
 
             if (showLyruneDiagnostics) {
                 val signalStages by viewModel.audioSignalPath.collectAsStateWithLifecycle()
-                val logs = remember(lyruneDspState, playback, tracks.size, signalStages) {
+                val runtimeLogs by viewModel.diagnosticsLogs.collectAsStateWithLifecycle()
+                val logs = remember(lyruneDspState, playback, tracks.size, signalStages, runtimeLogs) {
                     buildList {
-                        add("Experience: ${selectedExperience.id} (${selectedExperience.title})")
+                        add("Experience: ${selectedExperience.id} (${selectedExperience.title}) · v${dev.auralis.studio.BuildConfig.VERSION_NAME}")
                         add("Tracks indexed: ${tracks.size} · Playlists: ${playlists.size} · Downloads: ${downloads.size}")
                         add("Playback connected: ${playback.connected} · Playing: ${playback.isPlaying} · Queue: ${playback.queue.size}")
                         add("Audio Route: ${lyruneDspState.outputRouteLabel} (${lyruneDspState.sampleRateHz} Hz / ${lyruneDspState.bitDepth}-bit)")
                         add("DSP EQ: ${lyruneDspState.eqEnabled} (${lyruneDspState.eqPresetName}) · 8D: ${lyruneDspState.eightDEnabled} · Automix: ${lyruneDspState.automixEnabled}")
+                        playback.error?.let { add("[ERR] Playback error: $it") }
+                        addAll(runtimeLogs)
                         signalStages.forEach { st ->
                             add("[Signal] ${st.stageName}: ${st.title} — ${st.detail}")
                         }
-                        playback.error?.let { add("[ERROR] Playback error: $it") }
                     }
                 }
                 RescueDiagnosticsDialog(
                     logs = logs,
                     backupJson = lyruneDiagnosticsBackupJson,
                     onDismiss = { showLyruneDiagnostics = false },
+                    onClearLogs = viewModel::clearDiagnosticsLogs,
                 )
             }
         }

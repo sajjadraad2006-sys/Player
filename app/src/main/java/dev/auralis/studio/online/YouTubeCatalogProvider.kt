@@ -614,7 +614,7 @@ open class YouTubeCatalogProvider(
                                 } else {
                                     vr["lengthSeconds"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()?.let { it * 1000L } ?: 0L
                                 }
-                                val artworkUrl = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+                                val artworkUrl = "https://i.ytimg.com/vi/$videoId/maxresdefault.jpg"
 
                                 tracks.add(
                                     OnlineTrack(

@@ -22,6 +22,14 @@ class DiscoveryAlgorithmTest {
         assertFalse(SmartRecommendationEngine.isMusicSongCandidate("1 Hour Relaxing Mix", 3_600_000L))
         assertFalse(SmartRecommendationEngine.isMusicSongCandidate("رد فعل على اغنية", 200_000L))
         assertFalse(SmartRecommendationEngine.isMusicSongCandidate("Tiny clip", 10_000L))
+        assertFalse(SmartRecommendationEngine.isMusicSongCandidate("TikTok Mashup 2026 Nonstop", 240_000L))
+        assertFalse(SmartRecommendationEngine.isMusicSongCandidate("Top 100 Songs 2027 Playlist", 210_000L))
+        assertFalse(SmartRecommendationEngine.isMusicSongCandidate("Funny Meme Sound", 45_000L))
+        assertFalse(SmartRecommendationEngine.isMusicSongCandidate("ماش اب اغاني تيك توك", 220_000L))
+        assertFalse(SmartRecommendationEngine.isMusicSongCandidate("Best Songs 2026", 190_000L))
+        assertFalse(SmartRecommendationEngine.isUsefulArtistName("YouTube"))
+        assertFalse(SmartRecommendationEngine.isUsefulArtistName("Unknown Artist"))
+        assertTrue(SmartRecommendationEngine.isUsefulArtistName("Tame Impala"))
     }
 
     @Test

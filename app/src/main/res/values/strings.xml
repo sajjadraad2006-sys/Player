@@ -633,4 +633,27 @@
     <string name="update_skip_version">Skip</string>
     <string name="update_later">Later</string>
     <string name="update_check_failed">Could not check updates: %1$s</string>
+    <string name="for_you_short">For You</string>
+    <string name="refresh_cover_art">Download cover art</string>
+    <string name="restore_missing_covers">Restore Missing Covers</string>
+    <string name="restore_missing_covers_summary">Re-downloads high-res covers for downloaded/local songs missing artwork and embeds them inside .m4a/.mp3 files so they survive reinstalls.</string>
+    <string name="restoring_covers">Restoring covers…</string>
+    <string name="cover_art_updated">Cover art updated</string>
+    <string name="cover_art_not_found">Could not find cover art for this track</string>
+    <string name="covers_restored_count">Restored %1$d cover(s)</string>
+    <string name="translation_no_lyrics_yet">Play a song with loaded lyrics first</string>
+    <string name="translation_offline_no_cache">Offline — no saved translation for this song</string>
+    <string name="translation_failed">Translation failed — check connection and try again</string>
+    <string name="translating_lyrics">Translating lyrics…</string>
+    <string name="force_retranslate">Re-translate lyrics</string>
+    <string name="translation_target_language">Translation language</string>
+    <string name="backup_exported">Backup saved to Documents/Lyrune</string>
+    <string name="backup_imported">Restored %1$d items from backup</string>
+    <string name="backup_failed">Backup operation failed</string>
+    <string name="backup_export_btn">Export Backup</string>
+    <string name="backup_import_btn">Restore Backup</string>
+    <string name="discovery_item_hidden">Hidden from mixes</string>
+    <string name="discovery_artist_hidden">Won’t recommend %1$s</string>
+    <string name="batch_download_started">Queued %1$d track(s) for download</string>
+    <string name="auto_skipping_unavailable">Skipping unavailable track: %1$s</string>
 </resources>

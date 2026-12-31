@@ -16,4 +16,8 @@ class ThemeModeResolverTest {
         assertTrue(ThemeModeResolver.isAmoled(AppearanceMode.AMOLED))
         assertEquals(ThemeStyle.MINIMAL, ThemeModeResolver.migrateLegacyStyle("AMOLED"))
     }
+    @Test fun dynamicArtIsDefaultThemeStyle() {
+        assertEquals(ThemeStyle.DYNAMIC_ART, ThemeSettings().style)
+        assertEquals(ThemeStyle.DYNAMIC_ART, ThemeModeResolver.migrateLegacyStyle(null))
+    }
 }

@@ -229,84 +229,97 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ── GitHub Auto-Update Checker ──────────────────────────────────────────
-    private val updateChecker = dev.auralis.studio.core.update.GitHubUpdateChecker()
-    private val _availableUpdate = MutableStateFlow<dev.auralis.studio.core.update.AppUpdateInfo?>(null)
-    val availableUpdate: StateFlow<dev.auralis.studio.core.update.AppUpdateInfo?> = _availableUpdate.asStateFlow()
-    private val _isCheckingForUpdate = MutableStateFlow(false)
-    val isCheckingForUpdate: StateFlow<Boolean> = _isCheckingForUpdate.asStateFlow()
-    private val _updateStatusMessage = MutableStateFlow<String?>(null)
-    val updateStatusMessage: StateFlow<String?> = _updateStatusMessage.asStateFlow()
-    val autoCheckUpdates: StateFlow<Boolean> = container.settings.autoCheckUpdates
-        .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+    // ── GitHub Auto-Update Controller ───────────────────────────────────────
+    val updateController = dev.auralis.studio.ui.controllers.UpdateController(
+        appContext = appContext,
+        settings = container.settings,
+        networkMonitor = container.networkMonitor,
+        scope = viewModelScope,
+    )
+    val availableUpdate: StateFlow<dev.auralis.studio.core.update.AppUpdateInfo?> = updateController.availableUpdate
+    val isCheckingForUpdate: StateFlow<Boolean> = updateController.isCheckingForUpdate
+    val updateStatusMessage: StateFlow<String?> = updateController.updateStatusMessage
+    val autoCheckUpdates: StateFlow<Boolean> = updateController.autoCheckUpdates
 
-    fun setAutoCheckUpdates(enabled: Boolean) {
-        viewModelScope.launch { container.settings.setAutoCheckUpdates(enabled) }
-    }
+    fun setAutoCheckUpdates(enabled: Boolean) = updateController.setAutoCheckUpdates(enabled)
+    fun dismissUpdate() = updateController.dismissUpdate()
+    fun skipUpdateVersion(tagName: String) = updateController.skipUpdateVersion(tagName)
+    fun clearUpdateStatusMessage() = updateController.clearUpdateStatusMessage()
+    fun checkForUpdates(manual: Boolean = false) = updateController.checkForUpdates(manual)
 
-    fun dismissUpdate() {
-        _availableUpdate.value = null
-    }
+    // ── Personal Backup, Runtime Diagnostics & Auto-Skip Policy ────────────
+    val backupAndDiagnostics = dev.auralis.studio.ui.controllers.BackupAndDiagnosticsController(
+        appContext = appContext,
+        dao = dao,
+        settings = container.settings,
+        onlineTracksStore = container.playlistOnlineTracks,
+        discoveryPrefs = container.discoveryPreferences,
+    )
+    val diagnosticsLogs: StateFlow<List<String>> = backupAndDiagnostics.diagnosticsLogs
+    private val smartRecoveryPolicy = dev.auralis.studio.ui.controllers.SmartPlaybackRecoveryPolicy()
+    private var prefetchLyricsJob: Job? = null
 
-    fun skipUpdateVersion(tagName: String) {
-        _availableUpdate.value = null
-        viewModelScope.launch { container.settings.setSkippedUpdateVersion(tagName) }
-    }
+    fun clearDiagnosticsLogs() = backupAndDiagnostics.clearDiagnosticsLogs()
 
-    fun clearUpdateStatusMessage() {
-        _updateStatusMessage.value = null
-    }
-
-    fun checkForUpdates(manual: Boolean = false) {
-        if (_isCheckingForUpdate.value) return
+    fun exportPersonalBackup() {
         viewModelScope.launch {
-            if (!manual) {
-                val enabled = container.settings.autoCheckUpdates.first()
-                if (!enabled) return@launch
-                val lastCheck = container.settings.lastUpdateCheckMs.first()
-                val now = System.currentTimeMillis()
-                if (now - lastCheck < dev.auralis.studio.core.update.GitHubUpdateChecker.AUTO_CHECK_INTERVAL_MS) {
-                    return@launch
-                }
-            }
-            if (!container.networkMonitor.currentOnline) {
-                if (manual) {
-                    _updateStatusMessage.value = appContext.getString(R.string.update_check_failed, "Offline")
-                }
-                return@launch
-            }
-            _isCheckingForUpdate.value = true
-            try {
-                val result = updateChecker.checkLatestRelease(dev.auralis.studio.BuildConfig.VERSION_NAME)
-                container.settings.setLastUpdateCheckMs(System.currentTimeMillis())
-                when (result) {
-                    is dev.auralis.studio.core.update.UpdateCheckResult.UpdateAvailable -> {
-                        val skipped = container.settings.skippedUpdateVersion.first()
-                        if (manual || !skipped.equals(result.info.tagName, ignoreCase = true)) {
-                            _availableUpdate.value = result.info
-                        }
-                    }
-                    is dev.auralis.studio.core.update.UpdateCheckResult.UpToDate -> {
-                        if (manual) {
-                            _updateStatusMessage.value = appContext.getString(
-                                R.string.update_up_to_date,
-                                result.currentVersion,
-                            )
-                        }
-                    }
-                    is dev.auralis.studio.core.update.UpdateCheckResult.Error -> {
-                        if (manual) {
-                            _updateStatusMessage.value = appContext.getString(
-                                R.string.update_check_failed,
-                                result.message,
-                            )
-                        }
-                    }
-                }
-            } finally {
-                _isCheckingForUpdate.value = false
+            val saved = backupAndDiagnostics.exportToDocuments()
+            Toast.makeText(
+                appContext,
+                if (saved != null) appContext.getString(R.string.backup_exported)
+                else appContext.getString(R.string.backup_failed),
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+    }
+
+    fun importPersonalBackup() {
+        viewModelScope.launch {
+            val res = backupAndDiagnostics.importFromDocuments()
+            res.onSuccess { count ->
+                Toast.makeText(appContext, appContext.getString(R.string.backup_imported, count), Toast.LENGTH_SHORT).show()
+                refreshLibrary()
+            }.onFailure { err ->
+                Toast.makeText(appContext, err.localizedMessage ?: appContext.getString(R.string.backup_failed), Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    val hiddenDiscoveryCount: StateFlow<Int> = combine(
+        container.discoveryPreferences.hiddenArtistKeys,
+        container.discoveryPreferences.hiddenTrackKeys,
+    ) { artists, tracks -> artists.size + tracks.size }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    fun hideDiscoveryItem(item: dev.auralis.studio.library.DiscoveryMixItem) {
+        container.discoveryPreferences.hideTrack(item)
+        _discoveryFeed.value = discoveryEngine.filterHidden(_discoveryFeed.value)
+        viewModelScope.launch { backupAndDiagnostics.maybeAutoBackup() }
+        Toast.makeText(appContext, appContext.getString(R.string.discovery_item_hidden), Toast.LENGTH_SHORT).show()
+    }
+
+    fun hideDiscoveryArtist(artist: String) {
+        container.discoveryPreferences.hideArtist(artist)
+        _discoveryFeed.value = discoveryEngine.filterHidden(_discoveryFeed.value)
+        viewModelScope.launch { backupAndDiagnostics.maybeAutoBackup() }
+        Toast.makeText(appContext, appContext.getString(R.string.discovery_artist_hidden, artist), Toast.LENGTH_SHORT).show()
+    }
+
+    fun clearHiddenDiscovery() {
+        container.discoveryPreferences.clearHidden()
+        refreshDiscoveryFeed(includeOnline = true, force = true)
+    }
+
+    fun downloadDiscoveryMix(mix: dev.auralis.studio.library.DiscoveryMix) {
+        val onlineItems = mix.items.mapNotNull { it.onlineRecording }
+        if (onlineItems.isEmpty()) return
+        downloadRecordingsBatch(onlineItems)
+    }
+
+    fun downloadRecordingsBatch(recordings: List<CanonicalRecording>) {
+        if (recordings.isEmpty()) return
+        Toast.makeText(appContext, appContext.getString(R.string.batch_download_started, recordings.size), Toast.LENGTH_SHORT).show()
+        recordings.forEach { rec -> downloadOnlineTrack(rec) }
     }
 
     private data class StreamCandidate(
@@ -434,6 +447,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var pendingListenDeltaMs = 0L
     private var pendingListenTrack: Track? = null
     private var lastDiscoveryAttemptMs = 0L
+    private var hasCompletedInitialLibraryScan = false
+    private var hasBuiltDiscoveryWithLibrary = false
+    private var lyricsResolveJob: Job? = null
+
+    private val _isTranslatingLyrics = MutableStateFlow(false)
+    val isTranslatingLyrics: StateFlow<Boolean> = _isTranslatingLyrics.asStateFlow()
+
+    private val _isRestoringCovers = MutableStateFlow(false)
+    val isRestoringCovers: StateFlow<Boolean> = _isRestoringCovers.asStateFlow()
+
+    private val _coverRestoreMessage = MutableStateFlow<String?>(null)
+    val coverRestoreMessage: StateFlow<String?> = _coverRestoreMessage.asStateFlow()
 
     private val _videoComments = MutableStateFlow<List<VideoCommentItem>>(emptyList())
     val videoComments: StateFlow<List<VideoCommentItem>> = _videoComments.asStateFlow()
@@ -533,6 +558,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setGeminiApiKey(key: String) {
         viewModelScope.launch {
             container.settings.setGeminiApiKey(key)
+        }
+    }
+
+    val translationTargetLang: StateFlow<String> = container.settings.translationTargetLang
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "ar")
+
+    fun setTranslationTargetLang(langCode: String) {
+        viewModelScope.launch {
+            container.settings.setTranslationTargetLang(langCode)
         }
     }
 
@@ -906,16 +940,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 .collectLatest { mediaId ->
                     val track = mediaId?.let(::trackForLyrics)
                     currentLyricsTrack = track
-                    if (track == null) _lyricsState.value = LyricsUiState.NotFound
-                    else resolveLyrics(track)
-                    refreshRecommendations(track)
+                    // Never block track transitions, online metadata sync, or next-track prefetch on slow lyrics APIs!
                     onTrackTransitioned(track)
+                    refreshRecommendations(track)
+                    lyricsResolveJob?.cancel()
+                    if (track == null) {
+                        _lyricsState.value = LyricsUiState.NotFound
+                    } else {
+                        smartRecoveryPolicy.onPlaybackRecovered()
+                        lyricsResolveJob = viewModelScope.launch {
+                            resolveLyrics(track)
+                        }
+                        // Background prefetch lyrics & cached translation for the next track in queue
+                        prefetchLyricsJob?.cancel()
+                        prefetchLyricsJob = viewModelScope.launch {
+                            delay(2_000L)
+                            val q = playbackState.value.queue
+                            val nextIdx = playbackState.value.currentIndex + 1
+                            val nextTrack = if (nextIdx in q.indices) {
+                                trackForLyrics(q[nextIdx].mediaId)
+                            } else null
+                            if (nextTrack != null && nextTrack.uri != track.uri) {
+                                container.lyrics.prefetchLyricsAndTranslation(
+                                    track = nextTrack,
+                                    targetLang = translationTargetLang.value,
+                                    translateIfOnline = false,
+                                )
+                            }
+                        }
+                    }
                 }
         }
         viewModelScope.launch {
             tracks.collect { allTracks ->
-                if (_offlineRecommendations.value.isEmpty() && allTracks.isNotEmpty()) {
-                    refreshRecommendations(currentLyricsTrack)
+                if (allTracks.isNotEmpty()) {
+                    if (_offlineRecommendations.value.isEmpty()) {
+                        refreshRecommendations(currentLyricsTrack)
+                    }
+                    // Rebuild discovery mixes once real local library tracks load so generic empty-library
+                    // fallbacks ("trending music hits") are NEVER locked in permanently.
+                    if (!hasBuiltDiscoveryWithLibrary) {
+                        hasBuiltDiscoveryWithLibrary = true
+                        refreshDiscoveryFeed(includeOnline = true, force = true)
+                    }
                 }
             }
         }
@@ -944,7 +1011,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 lyricsClock.update(state.positionMs, state.isPlaying, effectiveSpeed)
                 val nowMs = System.currentTimeMillis()
-                if (_discoveryFeed.value.dailyMixes.isEmpty() &&
+                if (hasCompletedInitialLibraryScan &&
+                    _discoveryFeed.value.dailyMixes.isEmpty() &&
                     !_isLoadingDiscovery.value &&
                     nowMs - lastDiscoveryAttemptMs >= 120_000L
                 ) {
@@ -1074,6 +1142,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
                 Log.w("MainViewModel", "Playback error (${error.errorCodeName}) for ${switched.title}; switching to fallback format ${nextCandidate.formatId}")
+                dev.auralis.studio.core.RuntimeDiagnosticsLog.warn(
+                    "Playback",
+                    "${error.errorCodeName} on '${switched.title}'; switched to fallback format ${nextCandidate.formatId}",
+                )
                 currentPlayingOnlineTrack.value = switched
                 playback.play(switched, listOf(switched), notifySessionReset = false, startPositionMs = failedPosMs)
                 true
@@ -1090,6 +1162,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         ?: ytSource?.providerTrackId?.takeIf { it.isNotBlank() }?.let { "https://www.youtube.com/watch?v=$it" }
                     viewModelScope.launch {
                         Log.w("MainViewModel", "Playback error (${error.errorCodeName}) for ${rec.title}; invalidating cache and retrying")
+                        dev.auralis.studio.core.RuntimeDiagnosticsLog.warn(
+                            "Playback",
+                            "${error.errorCodeName} on '${rec.title}'; invalidating resolver cache & retrying",
+                        )
                         container.mediaResolver.invalidate(watchUrl, ytSource?.providerTrackId)
                         val fresh = withContext(Dispatchers.IO) { resolveOnlineTrackStream(rec) }
                         if (fresh != null) {
@@ -1100,11 +1176,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             playback.play(fresh, listOf(fresh), notifySessionReset = false, startPositionMs = failedPosMs)
                         } else {
                             retriedStreamIdentities.remove(retryKey)
-                            Toast.makeText(appContext, "Unable to refresh stream for ${rec.title}", Toast.LENGTH_SHORT).show()
+                            dev.auralis.studio.core.RuntimeDiagnosticsLog.error(
+                                "Playback",
+                                "Failed to refresh stream for '${rec.title}' (${error.errorCodeName})",
+                            )
+                            val hasNext = playback.hasNextMediaItem() ||
+                                _onlineUpNextQueue.value.isNotEmpty() ||
+                                _activePlaylistSession.value?.let { it.currentIndex < it.allTracks.lastIndex } == true
+                            if (smartRecoveryPolicy.shouldAutoSkipOnTerminalError(hasNext)) {
+                                Toast.makeText(appContext, appContext.getString(R.string.auto_skipping_unavailable, rec.title), Toast.LENGTH_SHORT).show()
+                                skipNext()
+                            } else {
+                                Toast.makeText(appContext, "Unable to refresh stream for ${rec.title}", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                     true
                 } else {
+                    dev.auralis.studio.core.RuntimeDiagnosticsLog.error(
+                        "Playback",
+                        "Terminal playback error ${error.errorCodeName} on ${rec?.title ?: failedUri.orEmpty()}",
+                    )
                     false
                 }
             }
@@ -1130,7 +1222,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             mediaResult.exceptionOrNull()?.let { libraryError.value = it.localizedMessage }
                 ?: safResult.exceptionOrNull()?.let { libraryError.value = it.localizedMessage }
                 ?: run { libraryError.value = null }
+            hasCompletedInitialLibraryScan = true
             isScanning.value = false
+            // Hydrate cached DiscoveryFeed immediately so Daily Mixes appear instantaneously even offline
+            if (_discoveryFeed.value.dailyMixes.isEmpty()) {
+                val cachedFeed = container.discoveryPreferences.loadFeed(tracks.value.associateBy { it.uri })
+                if (cachedFeed != null) {
+                    _discoveryFeed.value = discoveryEngine.filterHidden(cachedFeed)
+                }
+            }
+            if (!hasBuiltDiscoveryWithLibrary && _discoveryFeed.value.dailyMixes.isEmpty()) {
+                if (tracks.value.isNotEmpty()) {
+                    hasBuiltDiscoveryWithLibrary = true
+                }
+                refreshDiscoveryFeed(includeOnline = true)
+            }
         }
     }
 
@@ -1596,6 +1702,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     nextItem.sources.forEach { playedOnlineIdentities.add(it.providerTrackId) }
                     resolvedOnlineTracks[resolvedTrack.uri] = resolvedTrack
                     playback.addToQueue(resolvedTrack)
+                    // If the current track already reached STATE_ENDED before prefetch completed, advance immediately
+                    val activePlayer = playback.controllerInstance
+                    if (activePlayer != null && activePlayer.playbackState == androidx.media3.common.Player.STATE_ENDED &&
+                        activePlayer.hasNextMediaItem()
+                    ) {
+                        activePlayer.seekToNextMediaItem()
+                        activePlayer.prepare()
+                        activePlayer.play()
+                    }
                 } else {
                     if (_activePlaylistSession.value == null) {
                         queueCoordinator.removeFromUpNext(nextItem.recordingIdentity)
@@ -2391,21 +2506,133 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { container.lyrics.updateOffset(track, safeOffset) }
     }
 
-    fun requestLyricsTranslation() {
-        val track = currentLyricsTrack ?: return
-        val found = _lyricsState.value as? LyricsUiState.Found ?: return
+    fun requestLyricsTranslation(forceRefresh: Boolean = false) {
+        val track = currentLyricsTrack ?: currentPlayingTrack.value
+        val found = _lyricsState.value as? LyricsUiState.Found
+        if (track == null || found == null || found.lyrics.lines.isEmpty()) {
+            Toast.makeText(appContext, appContext.getString(R.string.translation_no_lyrics_yet), Toast.LENGTH_SHORT).show()
+            return
+        }
         val lyrics = found.lyrics
-        if (lyrics.lines.isEmpty()) return
+        val targetLang = translationTargetLang.value.ifBlank { "ar" }
+        if (_isTranslatingLyrics.value) return
+        val beforeCount = lyrics.lines.count { !it.translation.isNullOrBlank() }
+        val hasMissingTranslatable = forceRefresh || lyrics.lines.any { line ->
+            line.translation.isNullOrBlank() &&
+                line.text.isNotBlank() &&
+                !(line.text.startsWith("[") && line.text.endsWith("]")) &&
+                !(targetLang.equals("ar", true) && dev.auralis.studio.lyrics.LyricsMetadataNormalizer.isArabic(line.text))
+        }
+        if (hasMissingTranslatable && !container.lyrics.isNetworkAvailable()) {
+            val cachedRestored = container.lyrics.applyCachedTranslation(track, lyrics, targetLang)
+            val restoredCount = cachedRestored.lines.count { !it.translation.isNullOrBlank() }
+            if (restoredCount > beforeCount) {
+                _lyricsState.value = LyricsUiState.Found(cachedRestored)
+            } else {
+                Toast.makeText(appContext, appContext.getString(R.string.translation_offline_no_cache), Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+
+        _isTranslatingLyrics.value = true
+        Toast.makeText(appContext, appContext.getString(R.string.translating_lyrics), Toast.LENGTH_SHORT).show()
         viewModelScope.launch {
             try {
-                val translated = container.lyrics.translateLyricsForTrack(track, lyrics, "ar")
-                if (currentLyricsTrack?.uri == track.uri) {
+                val translated = container.lyrics.translateLyricsForTrack(
+                    track = track,
+                    lyrics = lyrics,
+                    targetLang = targetLang,
+                    forceRefresh = forceRefresh,
+                )
+                val afterCount = translated.lines.count { !it.translation.isNullOrBlank() }
+                if (currentLyricsTrack?.uri == track.uri || currentPlayingTrack.value?.uri == track.uri) {
                     _lyricsState.value = LyricsUiState.Found(translated)
+                }
+                if (afterCount == 0 && hasMissingTranslatable) {
+                    dev.auralis.studio.core.RuntimeDiagnosticsLog.warn(
+                        "Translate",
+                        "0 lines translated for '${track.title}' (lang=$targetLang, force=$forceRefresh)",
+                    )
+                    Toast.makeText(appContext, appContext.getString(R.string.translation_failed), Toast.LENGTH_SHORT).show()
+                } else {
+                    dev.auralis.studio.core.RuntimeDiagnosticsLog.info(
+                        "Translate",
+                        "Translated $afterCount lines for '${track.title}' -> $targetLang",
+                    )
+                    backupAndDiagnostics.maybeAutoBackup()
                 }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
                 Log.w("MainViewModel", "Failed to translate lyrics: ${e.message}")
+                dev.auralis.studio.core.RuntimeDiagnosticsLog.error("Translate", "Failed '${track.title}': ${e.message}")
+                Toast.makeText(appContext, appContext.getString(R.string.translation_failed), Toast.LENGTH_SHORT).show()
+            } finally {
+                _isTranslatingLyrics.value = false
+            }
+        }
+    }
+
+    fun refreshTrackCover(track: Track) {
+        viewModelScope.launch {
+            val knownArt = downloads.value.firstOrNull { it.trackUri == track.uri || it.title.equals(track.title, true) }?.artworkUrl
+                ?: track.customArtworkUri
+            val updatedUri = dev.auralis.studio.library.CoverArtManager.refetchCoverForTrack(
+                context = appContext,
+                track = track,
+                knownArtworkUrl = knownArt,
+                youtubeProvider = container.youtubeProvider,
+            )
+            if (!updatedUri.isNullOrBlank()) {
+                withContext(Dispatchers.IO) {
+                    downloads.value.firstOrNull { it.trackUri == track.uri }?.let { dl ->
+                        downloadsDao.updateArtworkUrl(dl.id, updatedUri)
+                    }
+                }
+                refreshLibrary()
+                Toast.makeText(appContext, appContext.getString(R.string.cover_art_updated), Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(appContext, appContext.getString(R.string.cover_art_not_found), Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    fun restoreMissingCovers() {
+        if (_isRestoringCovers.value) return
+        viewModelScope.launch {
+            _isRestoringCovers.value = true
+            _coverRestoreMessage.value = appContext.getString(R.string.restoring_covers)
+            try {
+                val dlByUri = downloads.value.associateBy { it.trackUri }
+                val targets = tracks.value.filter { trk ->
+                    val art = trk.customArtworkUri
+                    val localCoverReadable = if (!art.isNullOrBlank() && art.startsWith("file://")) {
+                        android.net.Uri.parse(art).path?.let { java.io.File(it).let { f -> f.exists() && f.length() > 64L } } == true
+                    } else !art.isNullOrBlank()
+                    !localCoverReadable
+                }
+                var restored = 0
+                for (trk in targets) {
+                    val dl = dlByUri[trk.uri]
+                    val updated = dev.auralis.studio.library.CoverArtManager.refetchCoverForTrack(
+                        context = appContext,
+                        track = trk,
+                        knownArtworkUrl = dl?.artworkUrl?.takeIf { it.startsWith("http") },
+                        youtubeProvider = container.youtubeProvider,
+                    )
+                    if (!updated.isNullOrBlank()) {
+                        restored++
+                        if (dl != null) {
+                            withContext(Dispatchers.IO) { downloadsDao.updateArtworkUrl(dl.id, updated) }
+                        }
+                    }
+                }
+                refreshLibrary()
+                val msg = appContext.getString(R.string.covers_restored_count, restored)
+                _coverRestoreMessage.value = msg
+                Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+            } finally {
+                _isRestoringCovers.value = false
             }
         }
     }
@@ -3342,17 +3569,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     // ── Workstream 5: Spotify-Style Discovery & Smart Mixes ─────────────────
 
-    fun refreshDiscoveryFeed(includeOnline: Boolean = true) {
-        if (_isLoadingDiscovery.value) return
+    private var discoveryJob: Job? = null
+
+    fun refreshDiscoveryFeed(includeOnline: Boolean = true, force: Boolean = false) {
+        if (_isLoadingDiscovery.value && !force) return
+        if (force) discoveryJob?.cancel()
         lastDiscoveryAttemptMs = System.currentTimeMillis()
-        viewModelScope.launch {
+        discoveryJob = viewModelScope.launch {
             _isLoadingDiscovery.value = true
             try {
                 val history = withContext(Dispatchers.IO) {
                     dao.observeHistory(200).first()
                 }
+                val currentTracks = tracks.value
+                if (currentTracks.isNotEmpty()) {
+                    hasBuiltDiscoveryWithLibrary = true
+                }
                 _discoveryFeed.value = discoveryEngine.generateDiscoveryFeed(
-                    allTracks = tracks.value,
+                    allTracks = currentTracks,
                     recentHistory = history,
                     favorites = favorites.value,
                     includeOnline = includeOnline,
@@ -3519,7 +3753,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 statsEngine.addListenDuration(pendingUri, pendingDelta, pendingTrack)
             }
         }
-        updateChecker.close()
+        updateController.close()
+        prefetchLyricsJob?.cancel()
+        prefetchLyricsJob = null
+        lyricsResolveJob?.cancel()
+        lyricsResolveJob = null
         recommendationJob?.cancel()
         recommendationJob = null
         onlineRecommendationJob?.cancel()

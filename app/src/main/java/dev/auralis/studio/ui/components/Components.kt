@@ -134,18 +134,20 @@ fun GlassCard(
         border    = cardBorder,
     ) {
         if (tokens.gradientOverlay) {
-            // Subtle gradient overlay inside the card for glass depth
+            // Subtle gradient overlay inside the card for glass depth — fill full card width so weighted pills never split half-dark
             Box(
-                Modifier.background(
-                    Brush.verticalGradient(
-                        when (tokens.surfaceTreatment) {
-                            SurfaceTreatment.NEON_EDGE -> listOf(accent.copy(alpha = 0.22f), Color.Transparent, colors.secondary.copy(alpha = 0.14f))
-                            SurfaceTreatment.SKY_BREEZE -> listOf(Color(0xFF38BDF8).copy(alpha = 0.12f), Color.Transparent, colors.primary.copy(alpha = 0.06f))
-                            SurfaceTreatment.ARTWORK -> listOf(colors.secondary.copy(alpha = 0.12f), Color.Transparent, accent.copy(alpha = 0.08f))
-                            else -> listOf(Color.White.copy(alpha = 0.07f), Color.Transparent, accent.copy(alpha = 0.035f))
-                        },
+                Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            when (tokens.surfaceTreatment) {
+                                SurfaceTreatment.NEON_EDGE -> listOf(accent.copy(alpha = 0.22f), Color.Transparent, colors.secondary.copy(alpha = 0.14f))
+                                SurfaceTreatment.SKY_BREEZE -> listOf(Color(0xFF38BDF8).copy(alpha = 0.12f), Color.Transparent, colors.primary.copy(alpha = 0.06f))
+                                SurfaceTreatment.ARTWORK -> listOf(colors.secondary.copy(alpha = 0.12f), Color.Transparent, accent.copy(alpha = 0.08f))
+                                else -> listOf(Color.White.copy(alpha = 0.07f), Color.Transparent, accent.copy(alpha = 0.035f))
+                            },
+                        ),
                     ),
-                ),
             ) { content() }
         } else {
             content()
@@ -195,43 +197,78 @@ fun ArtworkContrastScrim(modifier: Modifier = Modifier) {
 // TrackArtwork — album art with theme-dependent corner
 // ─────────────────────────────────────────────────────────────────────────────
 @Composable
-fun TrackArtwork(track: Track?, modifier: Modifier = Modifier) {
+fun TrackArtwork(
+    track: Track?,
+    modifier: Modifier = Modifier,
+    highRes: Boolean = false,
+) {
     val tokens = LocalAuralisTokens.current
     val shape  = remember(tokens.artworkCorner) { RoundedCornerShape(tokens.artworkCorner.dp) }
     val rawUri = track?.artworkUri
-    val model: Any? = remember(rawUri) {
+    val fallbackUrl = remember(rawUri) {
+        val ytId = dev.auralis.studio.library.CoverArtManager.extractYouTubeIdFromUrl(rawUri)
+        if (!ytId.isNullOrBlank() && rawUri?.startsWith("http") == true) {
+            "https://i.ytimg.com/vi/$ytId/mqdefault.jpg"
+        } else null
+    }
+    var useFallbackUrl by remember(rawUri) { mutableStateOf(false) }
+    val effectiveUri = remember(rawUri, useFallbackUrl, fallbackUrl) {
         when {
             rawUri.isNullOrBlank() -> null
-            rawUri.startsWith("content://") -> android.net.Uri.parse(rawUri)
-            rawUri.startsWith("file://") -> {
-                val path = android.net.Uri.parse(rawUri).path
-                if (path != null) java.io.File(path) else android.net.Uri.parse(rawUri)
-            }
-            rawUri.startsWith("/") -> java.io.File(rawUri)
+            useFallbackUrl && fallbackUrl != null -> fallbackUrl
+            rawUri.startsWith("http") -> dev.auralis.studio.library.CoverArtManager.upgradeYouTubeThumbnailUrl(rawUri)
             else -> rawUri
         }
+    }
+    val model: Any? = remember(effectiveUri) {
+        when {
+            effectiveUri.isNullOrBlank() -> null
+            effectiveUri.startsWith("content://") -> android.net.Uri.parse(effectiveUri)
+            effectiveUri.startsWith("file://") -> {
+                val path = android.net.Uri.parse(effectiveUri).path
+                if (path != null) java.io.File(path) else android.net.Uri.parse(effectiveUri)
+            }
+            effectiveUri.startsWith("/") -> java.io.File(effectiveUri)
+            else -> effectiveUri
+        }
+    }
+    val cropLetterbox = remember(effectiveUri) {
+        dev.auralis.studio.library.CoverArtManager.isLetterboxedYouTubeThumbnail(effectiveUri)
     }
     Box(modifier = modifier.clip(shape), contentAlignment = Alignment.Center) {
         if (model == null) {
             DefaultArtworkPlaceholder(shape, Modifier.fillMaxSize())
         } else {
             val context = androidx.compose.ui.platform.LocalContext.current
-            val request = remember(model) {
+            val targetPx = if (highRes) 900 else 160
+            val request = remember(model, targetPx) {
                 coil.request.ImageRequest.Builder(context)
                     .data(model)
-                    .size(coil.size.Size(160, 160))
+                    .size(coil.size.Size(targetPx, targetPx))
                     .precision(coil.size.Precision.INEXACT)
-                    .allowRgb565(true)
+                    .allowRgb565(!highRes)
                     .memoryCachePolicy(coil.request.CachePolicy.ENABLED)
                     .diskCachePolicy(coil.request.CachePolicy.ENABLED)
-                    .crossfade(false)
+                    .crossfade(highRes)
                     .build()
             }
             AsyncImage(
                 model = request,
                 contentDescription = track?.album,
                 contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize(),
+                onError = {
+                    if (!useFallbackUrl && fallbackUrl != null && effectiveUri != fallbackUrl) {
+                        useFallbackUrl = true
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        if (cropLetterbox) {
+                            scaleX = 1.36f
+                            scaleY = 1.36f
+                        }
+                    },
             )
         }
     }
@@ -331,6 +368,7 @@ fun TrackRow(
     maxTitleLines: Int = 2,
     onRemove: (() -> Unit)? = null,
     removeLabel: String? = null,
+    onRefreshCover: (() -> Unit)? = null,
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
@@ -417,6 +455,12 @@ fun TrackRow(
                         text = { Text(stringResource(R.string.add_to_queue)) },
                         onClick = { menuExpanded = false; onAddToQueue() },
                     )
+                    if (onRefreshCover != null) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.refresh_cover_art)) },
+                            onClick = { menuExpanded = false; onRefreshCover() },
+                        )
+                    }
                     if (onRemove != null) {
                         DropdownMenuItem(
                             text = { Text(removeLabel ?: stringResource(R.string.remove_from_playlist)) },

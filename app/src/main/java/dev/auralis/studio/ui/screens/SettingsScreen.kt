@@ -54,6 +54,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PrivacyTip
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -155,6 +157,11 @@ fun SettingsScreen(
     onKeepSuspiciousFile: (Long) -> Unit = {},
     onRepairDownloadMetadata: () -> Unit = {},
     metadataRepairMessage: String? = null,
+    isRestoringCovers: Boolean = false,
+    coverRestoreMessage: String? = null,
+    onRestoreMissingCovers: () -> Unit = {},
+    onExportPersonalBackup: () -> Unit = {},
+    onImportPersonalBackup: () -> Unit = {},
     homeLayout: dev.auralis.studio.core.model.HomeLayoutSettings = dev.auralis.studio.core.model.HomeLayoutSettings(),
     onHomeLayoutChange: (dev.auralis.studio.core.model.HomeLayoutSettings) -> Unit = {},
     appDisplayName: String = "",
@@ -170,6 +177,8 @@ fun SettingsScreen(
     onYoutubeLyricsTranslationChange: (Boolean) -> Unit = {},
     geminiApiKey: String = "",
     onGeminiApiKeyChange: (String) -> Unit = {},
+    translationTargetLang: String = "ar",
+    onTranslationTargetLangChange: (String) -> Unit = {},
     selectedExperience: AppExperience = AppExperience.LYRUNE,
     onSwitchExperience: (AppExperience) -> Unit = {},
     onOpenEqualizerAndSignal: () -> Unit = {},
@@ -241,6 +250,8 @@ fun SettingsScreen(
             onYoutubeLyricsTranslationChange = onYoutubeLyricsTranslationChange,
             geminiApiKey = geminiApiKey,
             onGeminiApiKeyChange = onGeminiApiKeyChange,
+            translationTargetLang = translationTargetLang,
+            onTranslationTargetLangChange = onTranslationTargetLangChange,
             selectedExperience = selectedExperience,
             onOpenExperiencePicker = { showExperiencePicker = true },
             onOpenCustomization = onOpenCustomization,
@@ -275,6 +286,11 @@ fun SettingsScreen(
             onKeepSuspiciousFile = onKeepSuspiciousFile,
             onRepairMetadata = onRepairDownloadMetadata,
             metadataRepairMessage = metadataRepairMessage,
+            isRestoringCovers = isRestoringCovers,
+            coverRestoreMessage = coverRestoreMessage,
+            onRestoreMissingCovers = onRestoreMissingCovers,
+            onExportPersonalBackup = onExportPersonalBackup,
+            onImportPersonalBackup = onImportPersonalBackup,
             onBack = { sectionName = SettingsSection.ROOT.name },
             modifier = modifier,
         )
@@ -519,6 +535,8 @@ private fun AppearanceSection(
     onYoutubeLyricsTranslationChange: (Boolean) -> Unit = {},
     geminiApiKey: String = "",
     onGeminiApiKeyChange: (String) -> Unit = {},
+    translationTargetLang: String = "ar",
+    onTranslationTargetLangChange: (String) -> Unit = {},
     selectedExperience: AppExperience = AppExperience.LYRUNE,
     onOpenExperiencePicker: () -> Unit = {},
     onOpenCustomization: () -> Unit = {},
@@ -1162,6 +1180,32 @@ private fun AppearanceSection(
                 Button(onClick = { onGeminiApiKeyChange(geminiDraft.trim()) }) {
                     Text(stringResource(R.string.save))
                 }
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    stringResource(R.string.translation_target_language),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = colors.onSurface,
+                )
+                Spacer(Modifier.height(6.dp))
+                val targetLangOptions = listOf(
+                    "ar" to "AR",
+                    "en" to "EN",
+                    "tr" to "TR",
+                    "fr" to "FR",
+                    "es" to "ES",
+                    "de" to "DE",
+                    "ku" to "KU",
+                    "fa" to "FA",
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(targetLangOptions) { (code, label) ->
+                        FilterChip(
+                            selected = translationTargetLang.equals(code, true),
+                            onClick = { onTranslationTargetLangChange(code) },
+                            label = label,
+                        )
+                    }
+                }
             }
         }
     }
@@ -1187,6 +1231,11 @@ private fun LibrarySection(
     onKeepSuspiciousFile: (Long) -> Unit,
     onRepairMetadata: () -> Unit,
     metadataRepairMessage: String?,
+    isRestoringCovers: Boolean = false,
+    coverRestoreMessage: String? = null,
+    onRestoreMissingCovers: () -> Unit = {},
+    onExportPersonalBackup: () -> Unit = {},
+    onImportPersonalBackup: () -> Unit = {},
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1309,6 +1358,53 @@ private fun LibrarySection(
                 }
                 metadataRepairMessage?.let {
                     Text(it, style = MaterialTheme.typography.bodySmall, color = colors.primary)
+                }
+            }
+        }
+
+        // ── Restore missing cover art (re-downloads & embeds inside .m4a/.mp3) ──
+        item {
+            SettingsCard(stringResource(R.string.restore_missing_covers)) {
+                Text(stringResource(R.string.restore_missing_covers_summary), style = MaterialTheme.typography.bodySmall, color = colors.onSurface.copy(0.65f))
+                Spacer(Modifier.height(8.dp))
+                FilledTonalButton(
+                    onClick = onRestoreMissingCovers,
+                    enabled = !isRestoringCovers,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (isRestoringCovers) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.restoring_covers))
+                    } else {
+                        Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(stringResource(R.string.restore_missing_covers))
+                    }
+                }
+                coverRestoreMessage?.let {
+                    Spacer(Modifier.height(4.dp))
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = colors.primary)
+                }
+            }
+        }
+
+        // ── Personal Backup (Favorites, Playlists, Translations, Hidden Filters) ──
+        item {
+            SettingsCard("Backup & Restore") {
+                Text(
+                    "Saves favorites, playlists, saved offline lyric translations, and discovery preferences to Documents/Lyrune/lyrune-backup.json (API keys excluded).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurface.copy(0.65f),
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = onExportPersonalBackup, modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.backup_export_btn))
+                    }
+                    FilledTonalButton(onClick = onImportPersonalBackup, modifier = Modifier.weight(1f)) {
+                        Text(stringResource(R.string.backup_import_btn))
+                    }
                 }
             }
         }

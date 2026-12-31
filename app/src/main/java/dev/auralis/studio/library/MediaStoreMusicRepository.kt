@@ -111,10 +111,11 @@ class MediaStoreMusicRepository(private val context: Context) {
                         }
 
                         val id = cursor.getLong(idIndex)
-                        val persistentCover = resolvePersistentCoverUri(filePath, displayName)
+                        val trackUriStr = ContentUris.withAppendedId(collection, id).toString()
+                        val persistentCover = resolvePersistentCoverUri(trackUriStr, filePath, displayName)
                         songs += Track(
                             id = id,
-                            uri = ContentUris.withAppendedId(collection, id).toString(),
+                            uri = trackUriStr,
                             title = title,
                             artist = artist,
                             album = album,
@@ -137,18 +138,28 @@ class MediaStoreMusicRepository(private val context: Context) {
         }
     }
 
-    private fun resolvePersistentCoverUri(filePath: String?, displayName: String): String? {
+    private fun resolvePersistentCoverUri(trackUri: String, filePath: String?, displayName: String): String? {
+        // 0. Check user-restored or download-cached cover mapping first
+        CoverArtManager.getRestoredCoverMapping(context, trackUri, displayName)?.let { return it }
+
         val lyruneDir = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_MUSIC), "Lyrune")
+        val picturesDir = java.io.File(android.os.Environment.getExternalStoragePublicDirectory(android.os.Environment.DIRECTORY_PICTURES), "Lyrune")
         val baseName = displayName.substringBeforeLast('.').ifBlank { displayName }
 
-        // 1. Check companion cover in Lyrune public folder (persists across reinstall)
-        if (lyruneDir.exists() && baseName.isNotBlank()) {
-            val candidates = listOf(
-                java.io.File(lyruneDir, "$baseName.cover.jpg"),
-                java.io.File(lyruneDir, "$baseName.cover.png"),
-                java.io.File(lyruneDir, "$baseName.jpg"),
-                java.io.File(lyruneDir, "$baseName.png"),
-            )
+        // 1. Check companion cover in Pictures/Lyrune and Music/Lyrune (survives reinstall when readable)
+        if (baseName.isNotBlank()) {
+            val candidates = buildList {
+                if (picturesDir.exists()) {
+                    add(java.io.File(picturesDir, "$baseName.cover.jpg"))
+                    add(java.io.File(picturesDir, "$baseName.cover.png"))
+                }
+                if (lyruneDir.exists()) {
+                    add(java.io.File(lyruneDir, "$baseName.cover.jpg"))
+                    add(java.io.File(lyruneDir, "$baseName.cover.png"))
+                    add(java.io.File(lyruneDir, "$baseName.jpg"))
+                    add(java.io.File(lyruneDir, "$baseName.png"))
+                }
+            }
             val match = candidates.firstOrNull { it.exists() && it.length() > 200 }
             if (match != null) return android.net.Uri.fromFile(match).toString()
         }

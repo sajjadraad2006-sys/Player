@@ -64,14 +64,27 @@ class PlaybackConnection(
             publish(player, rebuildQueue = rebuildQueue)
             syncTickerState(player)
         }
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            controller?.let { player ->
+                publish(player, rebuildQueue = true)
+                syncTickerState(player)
+            }
+        }
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             if (isPlaying && _state.value.error != null) {
                 _state.value = _state.value.copy(error = null)
             }
-            controller?.let(::syncTickerState)
+            controller?.let { player ->
+                publish(player, rebuildQueue = false)
+                syncTickerState(player)
+            }
         }
         override fun onPlaybackStateChanged(playbackState: Int) {
-            controller?.let(::syncTickerState)
+            controller?.let { player ->
+                val forceRebuild = playbackState == Player.STATE_ENDED || playbackState == Player.STATE_READY
+                publish(player, rebuildQueue = forceRebuild)
+                syncTickerState(player)
+            }
         }
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
             controller?.let(::syncTickerState)
@@ -81,6 +94,13 @@ class PlaybackConnection(
             if (!handled) {
                 _state.value = _state.value.copy(error = formatPlaybackError(error))
             }
+        }
+    }
+
+    fun forceSync() {
+        controller?.let { player ->
+            publish(player, rebuildQueue = true)
+            syncTickerState(player)
         }
     }
 
@@ -257,24 +277,30 @@ class PlaybackConnection(
         if (rebuildQueue || cachedQueue.size != player.mediaItemCount) {
             cachedQueue = List(player.mediaItemCount) { player.getMediaItemAt(it) }
         }
+        val safeIndex = player.currentMediaItemIndex.coerceAtLeast(0)
+        val activeItem = if (safeIndex in cachedQueue.indices) cachedQueue[safeIndex] else player.currentMediaItem
+        val ended = player.playbackState == Player.STATE_ENDED
+        val rawDuration = player.duration.takeIf { it > 0 } ?: 0L
+        val rawPosition = player.currentPosition.coerceAtLeast(0L)
         _state.value = PlaybackUiState(
             connected = true,
-            currentMediaItem = player.currentMediaItem,
-            isPlaying = player.isPlaying,
-            positionMs = player.currentPosition.coerceAtLeast(0),
-            durationMs = player.duration.takeIf { it > 0 } ?: 0,
+            currentMediaItem = activeItem,
+            isPlaying = if (ended) false else player.isPlaying,
+            positionMs = if (rawDuration > 0L) rawPosition.coerceAtMost(rawDuration) else rawPosition,
+            durationMs = rawDuration,
             bufferedPositionMs = player.bufferedPosition.coerceAtLeast(0),
             shuffleEnabled = player.shuffleModeEnabled,
             repeatMode = player.repeatMode,
             queue = cachedQueue,
-            currentIndex = player.currentMediaItemIndex.coerceAtLeast(0),
+            currentIndex = safeIndex,
             playbackSpeed = player.playbackParameters.speed.takeIf { it > 0.1f } ?: 1.0f,
             error = _state.value.error,
         )
     }
 
     private fun syncTickerState(player: Player) {
-        val shouldTick = player.isPlaying || player.playbackState == Player.STATE_BUFFERING
+        val ended = player.playbackState == Player.STATE_ENDED
+        val shouldTick = !ended && (player.isPlaying || player.playbackState == Player.STATE_BUFFERING)
         if (shouldTick) {
             startTicker()
         } else {
@@ -288,12 +314,19 @@ class PlaybackConnection(
         ticker = scope.launch(Dispatchers.Main.immediate) {
             while (isActive) {
                 val player = controller ?: break
-                val playing = player.isPlaying
+                val ended = player.playbackState == Player.STATE_ENDED
+                val playing = !ended && player.isPlaying
                 val buffering = player.playbackState == Player.STATE_BUFFERING
-                if (!playing && !buffering) break
-                publish(player, rebuildQueue = false)
+                if (!playing && !buffering) {
+                    publish(player, rebuildQueue = ended)
+                    break
+                }
+                val dur = player.duration
+                val pos = player.currentPosition
+                val nearBoundary = dur > 0L && pos >= dur - 450L
+                publish(player, rebuildQueue = nearBoundary)
                 // Anchor interval: 250 ms while playing (LyricsClock interpolates between anchors),
-                // 500 ms while buffering; ticker stops completely when paused/idle.
+                // 500 ms while buffering; ticker stops completely when paused/idle/ended.
                 delay(if (playing) 250L else 500L)
             }
             ticker = null

@@ -121,6 +121,11 @@ fun BitChordSettingsSheet(
     onExportFullBackup: suspend () -> String,
     onOpenDiagnostics: () -> Unit,
     onCheckForUpdates: () -> Unit = {},
+    geminiApiKey: String = "",
+    onSetGeminiApiKey: (String) -> Unit = {},
+    onRestoreMissingCovers: () -> Unit = {},
+    onExportPersonalBackup: () -> Unit = {},
+    onImportPersonalBackup: () -> Unit = {},
     onOpenGitHubReleases: (() -> Unit)? = null,
     onOpenSnakeGame: () -> Unit,
     onOpenCustomization: () -> Unit = {},
@@ -425,6 +430,47 @@ fun BitChordSettingsSheet(
                                 subtitle = "$trackCount indexed tracks",
                                 onClick = onRefreshLibrary,
                             )
+
+                            HorizontalDivider(modifier = Modifier.padding(start = 52.dp), color = colors.divider)
+
+                            SettingsActionRow(
+                                icon = Icons.Rounded.Refresh,
+                                title = "Restore Missing Covers",
+                                subtitle = "Re-download & embed covers into .m4a/.mp3",
+                                onClick = onRestoreMissingCovers,
+                            )
+
+                            HorizontalDivider(modifier = Modifier.padding(start = 52.dp), color = colors.divider)
+
+                            SettingsActionRow(
+                                icon = Icons.Rounded.Backup,
+                                title = "Save Personal Backup",
+                                subtitle = "Documents/Lyrune (favorites, playlists, translations)",
+                                onClick = onExportPersonalBackup,
+                            )
+
+                            HorizontalDivider(modifier = Modifier.padding(start = 52.dp), color = colors.divider)
+
+                            SettingsActionRow(
+                                icon = Icons.Rounded.ImportExport,
+                                title = "Restore Personal Backup",
+                                subtitle = "Load saved backup from Documents/Lyrune",
+                                onClick = onImportPersonalBackup,
+                            )
+
+                            var geminiDraft by remember(geminiApiKey) { mutableStateOf(geminiApiKey) }
+                            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                                OutlinedTextField(
+                                    value = geminiDraft,
+                                    onValueChange = { geminiDraft = it },
+                                    label = { Text("Gemini API Key (Optional)") },
+                                    singleLine = true,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                TextButton(onClick = { onSetGeminiApiKey(geminiDraft.trim()) }) {
+                                    Text("Save Gemini Key", color = colors.accentRed)
+                                }
+                            }
 
                             HorizontalDivider(modifier = Modifier.padding(start = 52.dp), color = colors.divider)
 

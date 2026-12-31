@@ -80,9 +80,11 @@ class AppContainer(context: Context) {
         networkMonitor = networkMonitor,
         youtubeCatalog = youtubeProvider,
     )
+    val discoveryPreferences = dev.auralis.studio.library.DiscoveryPreferencesStore(context)
     val discoveryEngine = dev.auralis.studio.library.SpotifyStyleDiscoveryEngine(
         recommendationEngine = smartRecommendationEngine,
         youtubeCatalog = youtubeProvider,
+        preferencesStore = discoveryPreferences,
     )
     val downloadManager = dev.auralis.studio.library.DownloadIngestionManager(
         context,

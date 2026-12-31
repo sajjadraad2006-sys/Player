@@ -381,10 +381,24 @@ class SmartRecommendationEngine(
         private val NON_MUSIC_MARKERS = listOf(
             "podcast", "audiobook", "full book", "lecture", "episode",
             "reaction", "interview", "tutorial", "review", "trailer",
-            "#shorts", "behind the scenes", "making of", "karaoke",
-            "1 hour", "2 hours", "compilation", "full album", "top 10",
+            "#shorts", "shorts", "behind the scenes", "making of", "karaoke",
+            "1 hour", "2 hours", "3 hours", "hour mix", "compilation", "full album",
+            "top 10", "top 20", "top 50", "top 100", "mashup", "megamix", "mega mix",
+            "tik tok", "tiktok", "dj mix", "dj set", "nonstop", "non-stop", "non stop",
+            "medley", "playlist", "jukebox", "party hits", "viral hits", "trending hits",
+            "trending music", "best of 20", "all songs", "full movie", "meme", "memes",
+            "parody", "ringtone", "whatsapp status", "status video", "slowed", "sped up",
+            "speed up", "nightcore", "bass boosted", "8d audio", "reverb slowed",
             "بودكاست", "كتاب صوتي", "حلقة كاملة", "محاضرة", "رد فعل",
-            "مقابلة", "شرح", "تحدي", "تلاوة", "كاريوكي",
+            "مقابلة", "شرح", "تحدي", "تلاوة", "كاريوكي", "تيك توك",
+            "ماش اب", "ماشاب", "كوكتيل", "ساعة كاملة", "ساعتين", "ميمز",
+            "حالات واتس", "ستوري", "ريمكسات", "اجمل اغاني", "أجمل أغاني",
+            "افضل اغاني", "أفضل أغاني", "بلاي ليست", "قائمة تشغيل", "اغاني ترند",
+        )
+
+        private val YEAR_COMPILATION_REGEX = Regex(
+            """\b(?:songs?|hits?|mix|mashup|music|playlist|party|collection)\b.*\b202[4-9]\b|\b202[4-9]\b.*\b(?:songs?|hits?|mix|mashup|music|playlist|nonstop|mega)\b""",
+            RegexOption.IGNORE_CASE,
         )
 
         private val TITLE_NOISE_REGEX = Regex(
@@ -396,11 +410,24 @@ class SmartRecommendationEngine(
             "24/7", "live stream", "livestream", "lofi hip hop radio", "radio live", "بث مباشر",
         )
 
+        private val GENERIC_ARTIST_NAMES = setOf(
+            "", "unknown", "unknown artist", "youtube", "youtube music", "music",
+            "lyrics", "official", "audio", "video", "trending", "hits", "mix", "dj",
+            "various artists", "va", "channel", "studio", "tv", "fm", "radio",
+        )
+
+        fun isUsefulArtistName(rawArtist: String): Boolean {
+            val key = normalizeArtistKey(rawArtist)
+            return key.length >= 2 && key !in GENERIC_ARTIST_NAMES && !key.contains("unknown")
+        }
+
         fun isMusicSongCandidate(title: String, durationMs: Long): Boolean {
-            if (durationMs > 12 * 60_000L || (durationMs in 1L..29_999L)) return false
+            if (durationMs > 9 * 60_000L || (durationMs in 1L..59_999L)) return false
             val lower = title.lowercase()
             if (durationMs == 0L && LIVE_MARKERS.any { lower.contains(it) }) return false
-            return NON_MUSIC_MARKERS.none { lower.contains(it) }
+            if (NON_MUSIC_MARKERS.any { lower.contains(it) }) return false
+            if (YEAR_COMPILATION_REGEX.containsMatchIn(lower)) return false
+            return true
         }
 
         fun normalizeArtistKey(rawArtist: String): String {

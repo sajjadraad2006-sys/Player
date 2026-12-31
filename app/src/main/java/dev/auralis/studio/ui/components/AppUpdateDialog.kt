@@ -2,6 +2,7 @@ package dev.auralis.studio.ui.components
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -22,17 +23,21 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,8 +46,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.auralis.studio.R
 import dev.auralis.studio.core.update.AppUpdateInfo
+import dev.auralis.studio.core.update.AppUpdateInstaller
+import dev.auralis.studio.core.update.UpdateDownloadState
+import kotlinx.coroutines.launch
 
 @Composable
 fun AppUpdateDialog(
@@ -52,6 +61,8 @@ fun AppUpdateDialog(
 ) {
     val context = LocalContext.current
     val colors = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    val installState by AppUpdateInstaller.state.collectAsStateWithLifecycle()
 
     fun openUrl(url: String) {
         runCatching {
@@ -128,6 +139,43 @@ fun AppUpdateDialog(
                     }
                 }
 
+                // In-app APK download progress / status
+                when (val st = installState) {
+                    is UpdateDownloadState.Downloading -> {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            LinearProgressIndicator(
+                                progress = { st.progressFraction },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            val pct = (st.progressFraction * 100).toInt()
+                            val mbDone = st.bytesRead / (1024f * 1024f)
+                            val mbTotal = st.totalBytes / (1024f * 1024f)
+                            Text(
+                                text = if (st.totalBytes > 0L) "Downloading: $pct% (%.1f / %.1f MB)".format(mbDone, mbTotal)
+                                else "Downloading: %.1f MB".format(mbDone),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.primary,
+                            )
+                        }
+                    }
+                    is UpdateDownloadState.Error -> {
+                        Text(
+                            text = st.message,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.error,
+                        )
+                    }
+                    is UpdateDownloadState.ReadyToInstall -> {
+                        Text(
+                            text = "APK verified & ready to install",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.primary,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                    UpdateDownloadState.Idle -> Unit
+                }
+
                 // Direct GitHub release link box (clickable + copyable)
                 Row(
                     modifier = Modifier
@@ -165,15 +213,38 @@ fun AppUpdateDialog(
             }
         },
         confirmButton = {
+            val isDownloading = installState is UpdateDownloadState.Downloading
+            val readyFile = (installState as? UpdateDownloadState.ReadyToInstall)?.apkFile
+            val hasDirectApk = update.downloadUrl.endsWith(".apk", ignoreCase = true)
             Button(
+                enabled = !isDownloading,
                 onClick = {
-                    openUrl(update.downloadUrl.ifBlank { update.releaseUrl })
-                    onDismiss()
+                    when {
+                        readyFile != null -> AppUpdateInstaller.launchInstaller(context, readyFile)
+                        hasDirectApk -> scope.launch {
+                            AppUpdateInstaller.downloadAndInstall(context, update.downloadUrl)
+                        }
+                        else -> {
+                            openUrl(update.downloadUrl.ifBlank { update.releaseUrl })
+                            onDismiss()
+                        }
+                    }
                 },
             ) {
-                Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                Icon(
+                    if (hasDirectApk) Icons.Rounded.Download else Icons.AutoMirrored.Rounded.OpenInNew,
+                    null,
+                    modifier = Modifier.size(16.dp),
+                )
                 Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.update_download_action))
+                Text(
+                    when {
+                        readyFile != null -> "Install APK"
+                        isDownloading -> "Downloading…"
+                        hasDirectApk -> "Download & Install"
+                        else -> stringResource(R.string.update_download_action)
+                    },
+                )
             }
         },
         dismissButton = {

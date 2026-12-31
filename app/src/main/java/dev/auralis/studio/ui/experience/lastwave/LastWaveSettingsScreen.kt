@@ -151,6 +151,13 @@ fun LastWaveSettingsScreen(
     onResetDownloadLocation: () -> Unit,
     onRepairMetadata: () -> Unit,
     onSetYoutubeLyricsTranslation: (Boolean) -> Unit,
+    geminiApiKey: String = "",
+    onSetGeminiApiKey: (String) -> Unit = {},
+    onRestoreMissingCovers: () -> Unit = {},
+    onExportPersonalBackup: () -> Unit = {},
+    onImportPersonalBackup: () -> Unit = {},
+    runtimeLogs: List<String> = emptyList(),
+    onClearRuntimeLogs: () -> Unit = {},
     onExportFullBackup: suspend () -> String,
     onRestoreBackupJson: suspend (String) -> Result<*>,
     onOpenPortability: () -> Unit,
@@ -482,6 +489,36 @@ fun LastWaveSettingsScreen(
                             checked = youtubeLyricsTranslation,
                             onCheckedChange = onSetYoutubeLyricsTranslation,
                         )
+                        var geminiDraft by remember(geminiApiKey) { mutableStateOf(geminiApiKey) }
+                        OutlinedTextField(
+                            value = geminiDraft,
+                            onValueChange = { geminiDraft = it },
+                            label = { Text("Gemini API Key (Optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TextButton(onClick = { onSetGeminiApiKey(geminiDraft.trim()) }) {
+                                Text("Save Key")
+                            }
+                            TextButton(onClick = onRestoreMissingCovers) {
+                                Text("Restore Covers")
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            TextButton(onClick = onExportPersonalBackup) {
+                                Text("Save Backup")
+                            }
+                            TextButton(onClick = onImportPersonalBackup) {
+                                Text("Restore Backup")
+                            }
+                        }
                     }
                 }
             }
@@ -752,10 +789,13 @@ fun LastWaveSettingsScreen(
 
     if (showDiagnostics) {
         RescueDiagnosticsDialog(
-            logs = diagnosticLogs,
+            logs = runtimeLogs + diagnosticLogs,
             backupJson = backupPreviewJson,
             onDismiss = { showDiagnostics = false },
-            onClearLogs = { diagnosticLogs = emptyList() },
+            onClearLogs = {
+                diagnosticLogs = emptyList()
+                onClearRuntimeLogs()
+            },
         )
     }
 

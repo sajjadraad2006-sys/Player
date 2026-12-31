@@ -93,6 +93,7 @@ fun LibraryScreen(
     onAddToPlaylist: (Long, String) -> Unit,
     completedDownloads: List<DownloadEntity> = emptyList(),
     onDeleteDownload: ((Track) -> Unit)? = null,
+    onRefreshTrackCover: ((Track) -> Unit)? = null,
     playbackQueue: List<MediaItem> = emptyList(),
     currentQueueIndex: Int = 0,
     onMoveQueueItem: ((Int, Int) -> Unit)? = null,
@@ -221,6 +222,7 @@ fun LibraryScreen(
                 onPlayNext = onPlayNext,
                 onAddToQueue = onAddToQueue,
                 onAddToPlaylist = onAddToPlaylist,
+                onRefreshCover = onRefreshTrackCover,
             )
             LibraryTab.DOWNLOADS -> {
                 val downloadedUris = remember(completedDownloads) {
@@ -246,6 +248,7 @@ fun LibraryScreen(
                     onAddToQueue = onAddToQueue,
                     onAddToPlaylist = onAddToPlaylist,
                     onDeleteTrack = if (onDeleteDownload != null) { track -> trackToDelete = track } else null,
+                    onRefreshCover = onRefreshTrackCover,
                     headerContent = if (playbackQueue.isNotEmpty() && onMoveQueueItem != null) {
                         {
                             DownloadsQueueSection(
@@ -364,6 +367,7 @@ private fun TrackList(
     onAddToPlaylist: (Long, String) -> Unit,
     currentTrack: Track? = null,
     onDeleteTrack: ((Track) -> Unit)? = null,
+    onRefreshCover: ((Track) -> Unit)? = null,
     headerContent: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -466,6 +470,7 @@ private fun TrackList(
                     onAddToPlaylist = { onAddToPlaylist(it, track.uri) },
                     onRemove = onDeleteTrack?.let { deleteFn -> { deleteFn(track) } },
                     removeLabel = if (onDeleteTrack != null) stringResource(R.string.delete) else null,
+                    onRefreshCover = onRefreshCover?.let { fn -> { fn(track) } },
                 )
             }
         }

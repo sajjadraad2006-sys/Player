@@ -491,6 +491,11 @@ fun CubicExperienceRoot(
                                                         onStartSmartRadio = { viewModel.startSmartRadio(seedTrack = currentTrack) },
                                                         onPlayNextLocal = viewModel::playNext,
                                                         onPlayNextOnline = viewModel::playNext,
+                                                        onHideItem = viewModel::hideDiscoveryItem,
+                                                        onHideArtist = viewModel::hideDiscoveryArtist,
+                                                        onDownloadMix = viewModel::downloadDiscoveryMix,
+                                                        hiddenCount = viewModel.hiddenDiscoveryCount.collectAsStateWithLifecycle().value,
+                                                        onClearHidden = viewModel::clearHiddenDiscovery,
                                                         accentColor = cPalette.accent,
                                                         cardColor = cPalette.background2.copy(alpha = 0.72f),
                                                         textColor = cPalette.text,
@@ -721,11 +726,15 @@ fun CubicExperienceRoot(
         }
 
         if (showRescueDialog) {
+            val runtimeLogs by viewModel.diagnosticsLogs.collectAsStateWithLifecycle()
             RescueDiagnosticsDialog(
-                logs = diagnosticLogs.toList(),
+                logs = runtimeLogs + diagnosticLogs.toList(),
                 backupJson = rescueBackupJson,
                 onDismiss = { showRescueDialog = false },
-                onClearLogs = { diagnosticLogs.clear() },
+                onClearLogs = {
+                    diagnosticLogs.clear()
+                    viewModel.clearDiagnosticsLogs()
+                },
             )
         }
 

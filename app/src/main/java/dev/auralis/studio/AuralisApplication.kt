@@ -94,6 +94,8 @@ class AuralisApplication : Application(), ImageLoaderFactory {
     }
 
     private fun initializeMainProcess() {
+        dev.auralis.studio.core.RuntimeDiagnosticsLog.attachFile(java.io.File(filesDir, "diagnostics.log"))
+        dev.auralis.studio.core.RuntimeDiagnosticsLog.info("App", "Lyrune v${BuildConfig.VERSION_NAME} started")
         // Main process: eagerly instantiate container (Room DB, DownloadWorkerBridge, Providers, Resolver Client)
         _container = AppContainer(this)
         dev.auralis.studio.library.DownloadNotificationHelper.init(this)

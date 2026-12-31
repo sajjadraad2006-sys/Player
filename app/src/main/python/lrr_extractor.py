@@ -906,16 +906,22 @@ def _extract_with_client_fallback(source_url: str, base_opts: Dict[str, Any]) ->
     """
     Executes yt-dlp extract_info with resilient multi-client fallback for YouTube
     (visionos -> default -> android -> web_safari -> tv -> ios -> android_vr) and returns
-    the first verified result containing usable audio/muxed formats.
+    the first verified result containing usable audio/muxed formats within a bounded deadline
+    so Android IPC never times out waiting on slow/blocked clients.
     """
     if not _is_youtube_url(source_url):
         with yt_dlp.YoutubeDL(base_opts) as ydl:
             return ydl.extract_info(source_url, download=False)
 
+    deadline = time.monotonic() + 28.0
     last_err: Optional[Exception] = None
     muxed_fallback: Optional[Dict[str, Any]] = None
     for client in YOUTUBE_PLAYER_CLIENTS:
+        if time.monotonic() >= deadline:
+            logger.info("Extraction deadline reached for %s; stopping fallback loop", _sanitize_url(source_url))
+            break
         attempt_opts = dict(base_opts)
+        attempt_opts["socket_timeout"] = 10
         if client != "default":
             attempt_opts["extractor_args"] = {
                 "youtube": {
@@ -941,7 +947,13 @@ def _extract_with_client_fallback(source_url: str, base_opts: Dict[str, Any]) ->
             logger.info("Client %s returned no usable formats for %s; trying next client", client, _sanitize_url(source_url))
         except Exception as err:
             err_lower = str(err).lower()
-            if "unsupported url" in err_lower or "no suitable extractor" in err_lower:
+            if (
+                "unsupported url" in err_lower
+                or "no suitable extractor" in err_lower
+                or "private video" in err_lower
+                or "video unavailable" in err_lower
+                or "has been removed" in err_lower
+            ):
                 raise err
             last_err = err
             logger.info("Client %s failed for %s: %s; trying next client", client, _sanitize_url(source_url), err)

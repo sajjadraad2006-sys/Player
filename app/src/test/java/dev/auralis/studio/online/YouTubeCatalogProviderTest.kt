@@ -156,7 +156,7 @@ class YouTubeCatalogProviderTest {
         assertEquals("Algorithmic Recommended Song", track1.title)
         assertEquals("Artist One", track1.artist)
         assertEquals(255_000L, track1.durationMs)
-        assertEquals("https://i.ytimg.com/vi/abc12345678/hqdefault.jpg", track1.artworkUrl)
+        assertEquals("https://i.ytimg.com/vi/abc12345678/maxresdefault.jpg", track1.artworkUrl)
 
         val track2 = tracks[1]
         assertEquals("def87654321", track2.id)
