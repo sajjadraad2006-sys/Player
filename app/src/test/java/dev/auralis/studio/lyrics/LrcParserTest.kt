@@ -125,4 +125,21 @@ class LrcParserTest {
         assertEquals(10_500L, parsed.lines[1].timeMs)
         assertEquals(15_125L, parsed.lines[2].timeMs)
     }
+
+    @Test
+    fun parse_enhancedLrc_preservesLeadingWordBeforeFirstWordTag() {
+        val lrc = "[00:05.00]First <00:05.40>second <00:05.80>third"
+        val parsed = LrcParser.parse(lrc, LyricsSource.LOCAL_LRC)
+        assertTrue(parsed.synced)
+        assertEquals(1, parsed.lines.size)
+        val line = parsed.lines[0]
+        assertEquals("First second third", line.text)
+        assertTrue(line.hasWordTiming)
+        assertEquals(3, line.words!!.size)
+        assertEquals("First ", line.words!![0].text)
+        assertEquals(5_000L, line.words!![0].startTimeMs)
+        assertEquals("second ", line.words!![1].text)
+        assertEquals(5_400L, line.words!![1].startTimeMs)
+        assertEquals("third", line.words!![2].text)
+    }
 }

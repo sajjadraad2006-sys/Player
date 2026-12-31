@@ -210,6 +210,80 @@ class TestLrrExtractorFormatFallback(unittest.TestCase):
         self.assertEqual(lease2["resolutionMode"], "DIRECT_RESOURCE")
         self.assertEqual(lease2["mediaKind"], "MUXED_AUDIO_VIDEO")
 
+    def test_probe_candidate_playable_rejects_midstream_403_and_promotes_hls(self):
+        """When direct format 140 returns 206 for 0-4095 but 403 at 1.5MB, promote verified HLS 234."""
+        info = {
+            "formats": [
+                {
+                    "format_id": "140",
+                    "url": "https://rr2---sn.googlevideo.com/videoplayback?itag=140&clen=4278422",
+                    "ext": "m4a",
+                    "acodec": "mp4a.40.2",
+                    "vcodec": "none",
+                    "abr": 129,
+                    "protocol": "https",
+                },
+                {
+                    "format_id": "234",
+                    "url": "https://manifest.googlevideo.com/api/manifest/hls_playlist/index.m3u8",
+                    "ext": "mp4",
+                    "acodec": "mp4a.40.2",
+                    "vcodec": "none",
+                    "abr": 129,
+                    "protocol": "m3u8_native",
+                },
+            ]
+        }
+
+        def fake_probe(url, headers, timeout=5):
+            if "itag=140" in url:
+                return False, 403
+            if ".m3u8" in url:
+                return True, 200
+            return False, 403
+
+        with patch.object(lrr_extractor, "_probe_url_playable", side_effect=fake_probe):
+            ok = lrr_extractor._probe_candidate_playable(info)
+
+        self.assertTrue(ok)
+        self.assertEqual(len(info["formats"]), 1)
+        self.assertEqual(info["formats"][0]["format_id"], "234")
+
+    def test_probe_url_playable_detects_midstream_403_after_206_head(self):
+        """Direct googlevideo URL returning 206 on 0-4095 and 403 on 1.5MB must fail probe."""
+        import urllib.error
+        import urllib.request
+
+        class FakeResp:
+            def __init__(self, status, headers, data):
+                self.status = status
+                self.headers = headers
+                self._data = data
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self, n=-1):
+                return self._data[:n] if n > 0 else self._data
+
+        def fake_urlopen(req, timeout=5):
+            rng = req.get_header("Range") or ""
+            if rng == "bytes=0-4095":
+                return FakeResp(206, {"Content-Range": "bytes 0-4095/4278422"}, b"x" * 128)
+            raise urllib.error.HTTPError(req.full_url, 403, "Forbidden", {}, None)
+
+        with patch.object(urllib.request, "urlopen", side_effect=fake_urlopen):
+            ok, code = lrr_extractor._probe_url_playable(
+                "https://rr2---sn.googlevideo.com/videoplayback?itag=140&clen=4278422",
+                {"User-Agent": "Mozilla/5.0"},
+            )
+
+        self.assertFalse(ok)
+        self.assertEqual(code, 403)
+
 
 if __name__ == "__main__":
     unittest.main()

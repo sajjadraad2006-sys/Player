@@ -86,6 +86,7 @@ class SettingsRepository(private val context: Context) : ExperiencePreferenceSto
         val recentSearches = stringPreferencesKey("recent_searches")
         val downloadQuality = stringPreferencesKey("download_quality")
         val youtubeApiKey = stringPreferencesKey("youtube_api_key")
+        val geminiApiKey = stringPreferencesKey("gemini_api_key")
         val homeLayoutStyle = stringPreferencesKey("home_layout_style")
         val homeShowCategories = booleanPreferencesKey("home_show_categories")
         val homeShowPlaylists = booleanPreferencesKey("home_show_playlists")
@@ -325,6 +326,17 @@ class SettingsRepository(private val context: Context) : ExperiencePreferenceSto
         context.settingsDataStore.edit { preferences ->
             if (key.isBlank()) preferences.remove(Keys.youtubeApiKey)
             else preferences[Keys.youtubeApiKey] = key.trim()
+        }
+    }
+
+    val geminiApiKey: Flow<String> = context.settingsDataStore.data.map { preferences ->
+        preferences[Keys.geminiApiKey].orEmpty()
+    }
+
+    suspend fun setGeminiApiKey(key: String) {
+        context.settingsDataStore.edit { preferences ->
+            if (key.isBlank()) preferences.remove(Keys.geminiApiKey)
+            else preferences[Keys.geminiApiKey] = key.trim()
         }
     }
 

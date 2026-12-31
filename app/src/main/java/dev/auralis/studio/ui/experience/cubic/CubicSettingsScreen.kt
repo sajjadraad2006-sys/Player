@@ -92,6 +92,7 @@ fun CubicSettingsScreen(
     downloadQuality: DownloadQuality,
     downloadFolderLocation: String,
     youtubeApiKey: String,
+    geminiApiKey: String = "",
     youtubeLyricsTranslation: Boolean,
     musicFolders: Set<String>,
     brokenDownloadsCount: Int,
@@ -107,6 +108,7 @@ fun CubicSettingsScreen(
     onSetDownloadQuality: (DownloadQuality) -> Unit,
     onResetDownloadLocation: () -> Unit,
     onSetYoutubeApiKey: (String) -> Unit,
+    onSetGeminiApiKey: (String) -> Unit = {},
     onSetYoutubeLyricsTranslation: (Boolean) -> Unit,
     onAddMusicFolder: (String) -> Unit,
     onRemoveMusicFolder: (String) -> Unit,
@@ -134,6 +136,7 @@ fun CubicSettingsScreen(
 
     var nameDraft by remember(appDisplayName) { mutableStateOf(appDisplayName) }
     var ytKeyDraft by remember(youtubeApiKey) { mutableStateOf(youtubeApiKey) }
+    var geminiKeyDraft by remember(geminiApiKey) { mutableStateOf(geminiApiKey) }
     var newFolderDraft by remember { mutableStateOf("") }
     var backupStatus by remember { mutableStateOf<String?>(null) }
 
@@ -521,6 +524,19 @@ fun CubicSettingsScreen(
                             ) {
                                 Text("Manual Lyrics Translation Opt-In", style = MaterialTheme.typography.titleSmall, color = palette.text)
                                 Switch(checked = youtubeLyricsTranslation, onCheckedChange = onSetYoutubeLyricsTranslation)
+                            }
+                            OutlinedTextField(
+                                value = geminiKeyDraft,
+                                onValueChange = { geminiKeyDraft = it },
+                                label = { Text("Gemini API Key (optional, AI translation)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Button(
+                                onClick = { onSetGeminiApiKey(geminiKeyDraft.trim()) },
+                                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = palette.onAccent),
+                            ) {
+                                Text("Save Gemini Key")
                             }
                         }
                     }

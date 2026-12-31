@@ -392,9 +392,14 @@ class SmartRecommendationEngine(
             RegexOption.IGNORE_CASE,
         )
 
+        private val LIVE_MARKERS = listOf(
+            "24/7", "live stream", "livestream", "lofi hip hop radio", "radio live", "بث مباشر",
+        )
+
         fun isMusicSongCandidate(title: String, durationMs: Long): Boolean {
             if (durationMs > 12 * 60_000L || (durationMs in 1L..29_999L)) return false
             val lower = title.lowercase()
+            if (durationMs == 0L && LIVE_MARKERS.any { lower.contains(it) }) return false
             return NON_MUSIC_MARKERS.none { lower.contains(it) }
         }
 

@@ -128,6 +128,7 @@ fun CubicExperienceRoot(
     val downloadQuality by viewModel.downloadQuality.collectAsStateWithLifecycle()
     val downloadFolderLocation by viewModel.downloadFolderLocation.collectAsStateWithLifecycle()
     val youtubeApiKey by viewModel.youtubeApiKey.collectAsStateWithLifecycle()
+    val geminiApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
     val youtubeLyricsTranslation by viewModel.youtubeLyricsTranslation.collectAsStateWithLifecycle()
     val musicFolders by viewModel.musicFolders.collectAsStateWithLifecycle()
     val minimumTrackDuration by viewModel.minimumTrackDuration.collectAsStateWithLifecycle()
@@ -349,6 +350,7 @@ fun CubicExperienceRoot(
                                         downloadQuality = downloadQuality,
                                         downloadFolderLocation = downloadFolderLocation,
                                         youtubeApiKey = youtubeApiKey,
+                                        geminiApiKey = geminiApiKey,
                                         youtubeLyricsTranslation = youtubeLyricsTranslation,
                                         musicFolders = musicFolders,
                                         brokenDownloadsCount = brokenDownloads.size,
@@ -385,6 +387,7 @@ fun CubicExperienceRoot(
                                         onSetDownloadQuality = { viewModel.setDownloadQuality(it) },
                                         onResetDownloadLocation = { viewModel.resetDownloadLocation() },
                                         onSetYoutubeApiKey = { viewModel.setYoutubeApiKey(it) },
+                                        onSetGeminiApiKey = { viewModel.setGeminiApiKey(it) },
                                         onSetYoutubeLyricsTranslation = { viewModel.setYoutubeLyricsTranslation(it) },
                                         onAddMusicFolder = { viewModel.addMusicFolder(it) },
                                         onRemoveMusicFolder = { viewModel.removeMusicFolder(it) },

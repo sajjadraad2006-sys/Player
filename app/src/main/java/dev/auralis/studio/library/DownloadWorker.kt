@@ -389,8 +389,10 @@ class DownloadWorker(
                 val isGoogleVideoTransientReject = lease1.url.contains("googlevideo.com", ignoreCase = true) &&
                     Regex("""\b(400|403|410|416)\b|source error""", RegexOption.IGNORE_CASE).containsMatchIn(failureMsg1)
                 if (ExpiredResourceClassifier.shouldRefreshExpiredLease(lease1, failure1, failureMsg1) || isGoogleVideoTransientReject) {
+                    val preferSegmentedRetry = isGoogleVideoTransientReject &&
+                        lease1.resolutionMode == ResolutionMode.DIRECT_RESOURCE
                     resolver.invalidate(descriptor.canonicalUrl, descriptor.sourceId)
-                    val res2 = resolveFreshFormat(descriptor, resolver)
+                    val res2 = resolveFreshFormat(descriptor, resolver, preferSegmented = preferSegmentedRetry)
                     if (res2 is FreshResolutionResult.Success) {
                         val format2 = res2.format
                         val lease2 = res2.lease
@@ -451,6 +453,7 @@ class DownloadWorker(
     private suspend fun resolveFreshFormat(
         descriptor: ResolverDownloadDescriptor,
         resolver: MediaResolver,
+        preferSegmented: Boolean = false,
     ): FreshResolutionResult {
         val resolverReq = ResolverRequest(
             sourceUrl = descriptor.canonicalUrl,
@@ -502,8 +505,21 @@ class DownloadWorker(
             isPodcastOrAudiobook = descriptor.isPodcastOrAudiobook,
         )
 
-        // 3. Format selection (allow segmented HLS/m3u8 fallback when no direct progressive URL exists)
-        val selectedFormat = ResolverFormatSelector.selectBestDescriptor(
+        // 3. Format selection (allow segmented HLS/m3u8 fallback when no direct progressive URL exists
+        //    or explicitly prefer verified HLS when direct progressive failed with HTTP 403/400)
+        val segmentedCandidate = if (preferSegmented) {
+            val hlsOnly = annotatedMedia.formats.filter { it.resolutionMode == ResolutionMode.SEGMENTED_RESOURCE }
+            if (hlsOnly.isNotEmpty()) {
+                ResolverFormatSelector.selectBestDescriptor(
+                    formats = hlsOnly,
+                    preference = descriptor.qualityPreference,
+                    formatHint = null,
+                    requirePermittedDownload = true,
+                    allowSegmentedFallback = true,
+                )
+            } else null
+        } else null
+        val selectedFormat = segmentedCandidate ?: ResolverFormatSelector.selectBestDescriptor(
             formats = annotatedMedia.formats,
             preference = descriptor.qualityPreference,
             formatHint = descriptor.formatHint,

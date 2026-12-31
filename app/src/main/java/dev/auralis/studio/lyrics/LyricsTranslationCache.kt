@@ -13,7 +13,8 @@ import java.util.concurrent.ConcurrentHashMap
  * keyed by `(canonicalKey, targetLang)`.
  *
  * Avoids Room schema migrations while ensuring reopening a translated track
- * restores translations immediately with zero network requests.
+ * restores translations immediately with zero network requests — even offline
+ * across app restarts and expiring stream URLs.
  */
 class LyricsTranslationCache(private val cacheDir: File) {
 
@@ -47,13 +48,28 @@ class LyricsTranslationCache(private val cacheDir: File) {
 
         if (entry.lines.size != sourceLines.size) return null
         for (i in sourceLines.indices) {
-            if (entry.lines[i].sourceText != sourceLines[i].text) return null
+            if (entry.lines[i].sourceText.trim() != sourceLines[i].text.trim()) return null
         }
 
         return sourceLines.mapIndexed { i, line ->
             val cachedTrans = entry.lines[i].translation
             if (!cachedTrans.isNullOrBlank()) line.copy(translation = cachedTrans) else line
         }
+    }
+
+    /** Looks up the first matching cached translation across multiple stable keys (zero network). */
+    fun getFirst(
+        canonicalKeys: List<String>,
+        targetLang: String,
+        sourceLines: List<LyricsLine>,
+    ): List<LyricsLine>? {
+        for (key in canonicalKeys) {
+            val hit = get(key, targetLang, sourceLines)
+            if (hit != null && hit.any { !it.translation.isNullOrBlank() }) {
+                return hit
+            }
+        }
+        return null
     }
 
     fun put(
@@ -68,10 +84,24 @@ class LyricsTranslationCache(private val cacheDir: File) {
         val entry = CachedEntry(
             canonicalKey = canonicalKey,
             targetLang = targetLang,
-            lines = translatedLines.map { CachedLine(sourceText = it.text, translation = it.translation) },
+            lines = translatedLines.map { CachedLine(sourceText = it.text.trim(), translation = it.translation) },
         )
         memoryCache[compositeKey] = entry
         writeToDisk(compositeKey, entry)
+    }
+
+    /** Persists translated lines under every provided stable key so stream URL changes or downloads still hit. */
+    fun putAll(
+        canonicalKeys: List<String>,
+        targetLang: String,
+        translatedLines: List<LyricsLine>,
+    ) {
+        if (translatedLines.none { !it.translation.isNullOrBlank() }) return
+        for (key in canonicalKeys.distinct()) {
+            if (key.isNotBlank()) {
+                put(key, targetLang, translatedLines)
+            }
+        }
     }
 
     fun clear(canonicalKey: String) {
@@ -82,7 +112,6 @@ class LyricsTranslationCache(private val cacheDir: File) {
             memoryCache.remove(k)
             fileForKey(k).delete()
         }
-        // Also remove any on-disk files matching canonicalKey even if not loaded in memory.
         if (cacheDir.exists()) {
             cacheDir.listFiles()?.forEach { file ->
                 if (file.isFile && file.extension == "json") {

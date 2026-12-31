@@ -94,8 +94,42 @@ class LyricsRepository(
     }
 
     fun translationCacheKey(track: Track): String =
-        if (track.id > 0L) "track:${track.id}"
-        else track.uri.takeIf { it.isNotBlank() } ?: lyricsIdentityKey(track)
+        translationCacheKeys(track).firstOrNull() ?: lyricsIdentityKey(track)
+
+    /**
+     * Stable persistence keys for translated lyrics, ordered from strongest to broadest.
+     * Excludes ephemeral `http`/`https` signed stream URLs (e.g. `googlevideo.com`) so
+     * translations survive URL rotation, app restarts, and downloading a streamed track.
+     */
+    fun translationCacheKeys(track: Track): List<String> = buildList {
+        resolveVideoMeta(track)?.videoId?.takeIf { it.isNotBlank() }?.let { add("yt:$it") }
+        val cleanArtist = LyricsMetadataNormalizer.artist(track.artist).trim().lowercase()
+        val cleanTitle = LyricsMetadataNormalizer.title(track.title).trim().lowercase()
+        if (cleanArtist.isNotBlank() || cleanTitle.isNotBlank()) {
+            add("identity:$cleanArtist - $cleanTitle")
+        }
+        if (track.id > 0L) {
+            add("track:${track.id}")
+        }
+        if (track.uri.isNotBlank() && !track.uri.startsWith("http", ignoreCase = true)) {
+            add(track.uri)
+        }
+    }.distinct()
+
+    /**
+     * Restores previously saved translations from local disk/memory cache with ZERO network calls.
+     */
+    fun applyCachedTranslation(
+        track: Track,
+        lyrics: SyncedLyrics,
+        targetLang: String = "ar",
+    ): SyncedLyrics {
+        if (lyrics.lines.isEmpty()) return lyrics
+        if (lyrics.lines.all { !it.translation.isNullOrBlank() }) return lyrics
+        val keys = translationCacheKeys(track)
+        val cachedLines = translationCache.getFirst(keys, targetLang, lyrics.lines) ?: return lyrics
+        return lyrics.copy(lines = cachedLines)
+    }
 
     /**
      * Resolves lyrics for [track], following the offline-first pipeline.
@@ -104,10 +138,12 @@ class LyricsRepository(
     suspend fun resolve(track: Track, forceRefresh: Boolean = false, translateToArabic: Boolean = false): SyncedLyrics = withContext(Dispatchers.IO) {
         suspend fun postProcess(result: SyncedLyrics): SyncedLyrics {
             val withKaraoke = applyStoredOffset(track, result).withSynthesizedWordTimings()
-            return if (translateToArabic && withKaraoke.lines.isNotEmpty()) {
-                translateLyrics(withKaraoke, "ar", cacheKey = translationCacheKey(track))
+            // Always restore previously saved translations offline (zero network calls)
+            val withSavedTranslation = applyCachedTranslation(track, withKaraoke, "ar")
+            return if (translateToArabic && withSavedTranslation.lines.isNotEmpty() && isNetworkAvailable()) {
+                translateLyricsForTrack(track, withSavedTranslation, "ar")
             } else {
-                withKaraoke
+                withSavedTranslation
             }
         }
 
@@ -273,6 +309,48 @@ class LyricsRepository(
 
     /**
      * Translates lines of [lyrics] into [targetLang], preserving timestamps and word timings.
+     * Checks disk/memory cache across all stable keys for [track] first (instant offline reload),
+     * translates only missing lines when online, and saves permanently under all stable keys.
+     */
+    suspend fun translateLyricsForTrack(
+        track: Track,
+        lyrics: SyncedLyrics,
+        targetLang: String = "ar",
+        forceRefresh: Boolean = false,
+    ): SyncedLyrics = withContext(Dispatchers.IO) {
+        if (lyrics.lines.isEmpty()) return@withContext lyrics
+        val keys = translationCacheKeys(track)
+
+        val baseLyrics = if (!forceRefresh) {
+            translationCache.getFirst(keys, targetLang, lyrics.lines)?.let { cachedLines ->
+                lyrics.copy(lines = cachedLines)
+            } ?: lyrics
+        } else {
+            lyrics.copy(lines = lyrics.lines.map { it.copy(translation = null) })
+        }
+
+        val hasMissingTranslatable = baseLyrics.lines.any { line ->
+            line.translation.isNullOrBlank() &&
+                line.text.isNotBlank() &&
+                !(line.text.startsWith("[") && line.text.endsWith("]")) &&
+                !(targetLang.equals("ar", ignoreCase = true) && LyricsMetadataNormalizer.isArabic(line.text))
+        }
+        if (!hasMissingTranslatable || !isNetworkAvailable()) {
+            return@withContext baseLyrics
+        }
+
+        val translatedLines = LyricsTranslator.translateLines(
+            lines = baseLyrics.lines,
+            targetLang = targetLang,
+            trackTitle = track.title,
+            trackArtist = track.artist,
+        )
+        translationCache.putAll(keys, targetLang, translatedLines)
+        baseLyrics.copy(lines = translatedLines)
+    }
+
+    /**
+     * Translates lines of [lyrics] into [targetLang], preserving timestamps and word timings.
      * When [cacheKey] is provided, checks in-memory + disk JSON cache first for instant (0ms) reload.
      */
     suspend fun translateLyrics(
@@ -285,7 +363,15 @@ class LyricsRepository(
 
         if (!cacheKey.isNullOrBlank()) {
             translationCache.get(cacheKey, targetLang, lyrics.lines)?.let { cachedLines ->
-                return@withContext lyrics.copy(lines = cachedLines)
+                val allDone = cachedLines.none { line ->
+                    line.translation.isNullOrBlank() &&
+                        line.text.isNotBlank() &&
+                        !(line.text.startsWith("[") && line.text.endsWith("]")) &&
+                        !(targetLang.equals("ar", ignoreCase = true) && LyricsMetadataNormalizer.isArabic(line.text))
+                }
+                if (allDone || !isNetworkAvailable()) {
+                    return@withContext lyrics.copy(lines = cachedLines)
+                }
             }
         }
 
@@ -515,7 +601,7 @@ class LyricsRepository(
     suspend fun clearAll(track: Track) {
         dao.clearAllLyrics(track.uri)
         dao.clearAllLyrics(lyricsIdentityKey(track))
-        translationCache.clear(translationCacheKey(track))
+        translationCacheKeys(track).forEach { translationCache.clear(it) }
         translationCache.clear(lyricsIdentityKey(track))
     }
 

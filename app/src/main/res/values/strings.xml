@@ -549,6 +549,8 @@
     <string name="youtube_timed_lyrics">YouTube Timed Captions</string>
     <string name="lyrics_translation_title">Synchronized Lyrics Translation</string>
     <string name="lyrics_translation_desc">Show translated Arabic lyrics underneath original song captions</string>
+    <string name="gemini_api_key_label">Gemini API Key (optional, poetic AI translation)</string>
+    <string name="gemini_api_key_desc">Add a free Google AI Studio key for natural, context-aware Arabic lyrics translation. Translations are saved offline permanently.</string>
     <string name="load_more">Load more</string>
     <string name="loading_more">Loading more results…</string>
     <string name="add_custom_icon">Add Custom Icon</string>

@@ -69,6 +69,12 @@ object LrcParser {
             val wordMatches = WORD_TAG_RE.findAll(rest).toList()
             val words = if (wordMatches.isNotEmpty()) {
                 val list = mutableListOf<LyricsWord>()
+                val leadingText = rest.substring(0, wordMatches.first().range.first)
+                    .replace(Regex("""<[^>]+>"""), "")
+                val leadStartMs = allTimestamps.lastOrNull() ?: -1L
+                if (leadingText.isNotBlank() && leadStartMs >= 0L) {
+                    list.add(LyricsWord(startTimeMs = leadStartMs, endTimeMs = -1L, text = leadingText))
+                }
                 for (match in wordMatches) {
                     val wMin = match.groupValues[1].toLongOrNull() ?: 0L
                     val wSec = match.groupValues[2].toLongOrNull() ?: 0L

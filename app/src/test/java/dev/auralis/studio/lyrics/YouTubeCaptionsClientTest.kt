@@ -441,4 +441,58 @@ class YouTubeCaptionsClientTest {
             client.close()
         }
     }
+
+    @Test
+    fun parseCaptionsPayload_preservesFirstWordWhenSrv3OrJson3OmitsInitialOffset() {
+        val client = YouTubeCaptionsClient()
+        try {
+            val srv3Arabic = """
+                <timedtext format="3">
+                  <body>
+                    <p t="48740" d="8600" w="1"><s>ولو</s><s t="680"> حتى</s><s t="1560"> بعيد</s></p>
+                    <p t="18800" d="7160" w="1"><s ac="0">We&#39;re</s><s t="239" ac="0"> no</s><s t="559" ac="0"> strangers</s></p>
+                  </body>
+                </timedtext>
+            """.trimIndent()
+            val srv3Lines = client.parseCaptionsPayload(srv3Arabic)
+            assertEquals(2, srv3Lines.size)
+            assertTrue(srv3Lines[0].hasWordTiming)
+            assertEquals(3, srv3Lines[0].words!!.size)
+            assertEquals("ولو ", srv3Lines[0].words!![0].text)
+            assertEquals(48740L, srv3Lines[0].words!![0].startTimeMs)
+            assertEquals("حتى ", srv3Lines[0].words!![1].text)
+            assertEquals(49420L, srv3Lines[0].words!![1].startTimeMs)
+            assertEquals("بعيد", srv3Lines[0].words!![2].text)
+
+            assertTrue(srv3Lines[1].hasWordTiming)
+            assertEquals(3, srv3Lines[1].words!!.size)
+            assertEquals("We're ", srv3Lines[1].words!![0].text)
+            assertEquals(18800L, srv3Lines[1].words!![0].startTimeMs)
+            assertEquals("no ", srv3Lines[1].words!![1].text)
+            assertEquals(19039L, srv3Lines[1].words!![1].startTimeMs)
+
+            val json3 = """
+                {
+                  "events": [
+                    { "tStartMs": 12000, "segs": [
+                      { "utf8": "Hold" },
+                      { "utf8": " on", "tOffsetMs": 300 },
+                      { "utf8": " baby", "tOffsetMs": 650 }
+                    ] }
+                  ]
+                }
+            """.trimIndent()
+            val json3Lines = client.parseCaptionsPayload(json3)
+            assertEquals(1, json3Lines.size)
+            assertTrue(json3Lines[0].hasWordTiming)
+            assertEquals(3, json3Lines[0].words!!.size)
+            assertEquals("Hold ", json3Lines[0].words!![0].text)
+            assertEquals(12000L, json3Lines[0].words!![0].startTimeMs)
+            assertEquals("on ", json3Lines[0].words!![1].text)
+            assertEquals(12300L, json3Lines[0].words!![1].startTimeMs)
+            assertEquals("baby", json3Lines[0].words!![2].text)
+        } finally {
+            client.close()
+        }
+    }
 }

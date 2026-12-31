@@ -212,6 +212,12 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
         userAgent: String? = null,
     ): List<LyricsLine> {
         return try {
+            // Prefer LyricsTranslator (Gemini poetic AI when configured, or alignment-verified
+            // Google Translate) over YouTube's literal auto-translated ASR timedtext (tlang=).
+            val primary = LyricsTranslator.translateLines(originalLines, targetLang)
+            if (primary.any { !it.translation.isNullOrBlank() }) {
+                return primary
+            }
             val translatedUrl = if (baseUrl.contains("tlang=")) {
                 baseUrl
             } else {
@@ -220,7 +226,7 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
             }
             val transLines = fetchAndParseCaptions(translatedUrl, userAgent)
             if (transLines.isNotEmpty()) {
-                val matched = originalLines.mapIndexed { idx, orig ->
+                originalLines.mapIndexed { idx, orig ->
                     val match = transLines.firstOrNull { abs(it.timeMs - orig.timeMs) < 1200L }
                         ?: transLines.getOrNull(idx)
                     if (match != null && match.text.isNotBlank() && match.text != orig.text) {
@@ -229,14 +235,11 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
                         orig
                     }
                 }
-                if (matched.any { it.translation.isNullOrBlank() }) {
-                    LyricsTranslator.translateLines(matched, targetLang)
-                } else {
-                    matched
-                }
             } else {
-                LyricsTranslator.translateLines(originalLines, targetLang)
+                primary
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             Log.w(TAG, "Failed to fetch translated captions: ${e.message}")
             LyricsTranslator.translateLines(originalLines, targetLang)
@@ -916,16 +919,21 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
 
                 val sb = StringBuilder()
                 val rawWords = mutableListOf<LyricsWord>()
-                var explicitOffsets = 0
+                var hasExplicitOffset = false
+                var lastOffsetMs = 0L
                 for (seg in segs) {
                     val segObj = seg.jsonObject
                     val s = segObj["utf8"]?.jsonPrimitive?.contentOrNull.orEmpty()
                     sb.append(s)
                     val offsetMs = segObj["tOffsetMs"]?.jsonPrimitive?.longOrNull
+                    if (offsetMs != null) {
+                        hasExplicitOffset = true
+                        lastOffsetMs = offsetMs
+                    }
                     val cleanedSeg = cleanCaptionLine(s)
-                    if (offsetMs != null && cleanedSeg.isNotBlank()) {
-                        explicitOffsets++
-                        rawWords.add(LyricsWord(startTimeMs = timeMs + offsetMs, endTimeMs = -1L, text = "$cleanedSeg "))
+                    if (cleanedSeg.isNotBlank()) {
+                        val effectiveOffset = offsetMs ?: lastOffsetMs
+                        rawWords.add(LyricsWord(startTimeMs = timeMs + effectiveOffset, endTimeMs = -1L, text = "$cleanedSeg "))
                     }
                 }
 
@@ -935,7 +943,7 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
                     if (prev != null && prev.text == lineText && abs(prev.timeMs - timeMs) < 300L) {
                         continue
                     }
-                    val words = if (explicitOffsets >= 2) {
+                    val words = if (hasExplicitOffset && rawWords.size >= 2) {
                         rawWords.mapIndexed { idx, w ->
                             if (idx == rawWords.lastIndex) w.copy(text = w.text.trimEnd()) else w
                         }
@@ -966,21 +974,28 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
 
         // 2. YouTube SRV3 timedtext XML: <p t="1234" d="2000"><s>word</s>...</p>
         val pRegex = Regex("""<p\s+[^>]*t="(\d+)"[^>]*>(.*?)</p>""", RegexOption.DOT_MATCHES_ALL)
-        val sRegex = Regex("""<s(?:\s+[^>]*t="(\d+)")?[^>]*>(.*?)</s>""", RegexOption.DOT_MATCHES_ALL)
+        val sRegex = Regex("""<s(?:\s+[^>]*\bt="(\d+)")?[^>]*>(.*?)</s>""", RegexOption.DOT_MATCHES_ALL)
         for (m in pRegex.findAll(xmlText)) {
             val startMs = m.groupValues[1].toLongOrNull() ?: continue
             val inner = m.groupValues[2]
             val sMatches = sRegex.findAll(inner).toList()
             val words = mutableListOf<LyricsWord>()
+            var hasExplicitOffset = false
+            var lastOffsetMs = 0L
             val lineText = if (sMatches.isNotEmpty()) {
                 val sb = StringBuilder()
                 for (sm in sMatches) {
                     val wordOffset = sm.groupValues[1].toLongOrNull()
+                    if (wordOffset != null) {
+                        hasExplicitOffset = true
+                        lastOffsetMs = wordOffset
+                    }
                     val segDecoded = decodeXmlEntities(sm.groupValues[2].replace(Regex("<[^>]+>"), ""))
                     sb.append(segDecoded)
                     val segClean = cleanCaptionLine(segDecoded)
-                    if (wordOffset != null && segClean.isNotBlank()) {
-                        words.add(LyricsWord(startTimeMs = startMs + wordOffset, endTimeMs = -1L, text = "$segClean "))
+                    if (segClean.isNotBlank()) {
+                        val effectiveOffset = wordOffset ?: lastOffsetMs
+                        words.add(LyricsWord(startTimeMs = startMs + effectiveOffset, endTimeMs = -1L, text = "$segClean "))
                     }
                 }
                 cleanCaptionLine(sb.toString())
@@ -988,7 +1003,7 @@ class YouTubeCaptionsClient(httpClient: HttpClient? = null) {
                 cleanCaptionLine(decodeXmlEntities(inner.replace(Regex("<[^>]+>"), " ")))
             }
             if (lineText.isNotBlank()) {
-                val finalWords = if (words.size >= 2) {
+                val finalWords = if (hasExplicitOffset && words.size >= 2) {
                     words.mapIndexed { idx, w -> if (idx == words.lastIndex) w.copy(text = w.text.trimEnd()) else w }
                 } else null
                 lines.add(LyricsLine(timeMs = startMs, text = lineText, words = finalWords))

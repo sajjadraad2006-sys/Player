@@ -187,8 +187,12 @@ class DownloadIngestionManager(
                 ?: when {
                     downloadUrl.contains("c=ANDROID_VR", ignoreCase = true) ->
                         "com.google.android.apps.youtube.vr.oculus/1.65.10 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+                    downloadUrl.contains("c=ANDROID", ignoreCase = true) ->
+                        "com.google.android.youtube/20.10.38 (Linux; U; Android 11) gzip"
                     downloadUrl.contains("c=IOS", ignoreCase = true) ->
                         "com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X;)"
+                    downloadUrl.contains("c=VISIONOS", ignoreCase = true) ->
+                        "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
                     else ->
                         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
                 }
@@ -757,6 +761,11 @@ class DownloadIngestionManager(
                             return@async chunkBytes
                         } catch (e: Exception) {
                             lastErr = e
+                            val msg = e.message.orEmpty()
+                            // Never waste retries on terminal CDN rejections; let caller fall back to HLS/re-resolve
+                            if (msg.contains("code 403") || msg.contains("code 404") || msg.contains("code 410")) {
+                                throw e
+                            }
                             if (attempt < 2) kotlinx.coroutines.delay(250L * (attempt + 1))
                         }
                     }
@@ -833,6 +842,10 @@ class DownloadIngestionManager(
                 activeText = fetchText(nextUrl)
                 activeBase = java.net.URI(nextUrl)
             }
+        }
+
+        if (!activeText.contains("#EXT-X-ENDLIST")) {
+            throw IllegalStateException("Live HLS streams cannot be downloaded")
         }
 
         val segmentUrls = mutableListOf<String>()

@@ -168,6 +168,8 @@ fun SettingsScreen(
     onRemoveCustomIcon: () -> Unit = {},
     youtubeLyricsTranslation: Boolean = false,
     onYoutubeLyricsTranslationChange: (Boolean) -> Unit = {},
+    geminiApiKey: String = "",
+    onGeminiApiKeyChange: (String) -> Unit = {},
     selectedExperience: AppExperience = AppExperience.LYRUNE,
     onSwitchExperience: (AppExperience) -> Unit = {},
     onOpenEqualizerAndSignal: () -> Unit = {},
@@ -237,6 +239,8 @@ fun SettingsScreen(
             onRemoveCustomIcon = onRemoveCustomIcon,
             youtubeLyricsTranslation = youtubeLyricsTranslation,
             onYoutubeLyricsTranslationChange = onYoutubeLyricsTranslationChange,
+            geminiApiKey = geminiApiKey,
+            onGeminiApiKeyChange = onGeminiApiKeyChange,
             selectedExperience = selectedExperience,
             onOpenExperiencePicker = { showExperiencePicker = true },
             onOpenCustomization = onOpenCustomization,
@@ -513,6 +517,8 @@ private fun AppearanceSection(
     onRemoveCustomIcon: () -> Unit = {},
     youtubeLyricsTranslation: Boolean = false,
     onYoutubeLyricsTranslationChange: (Boolean) -> Unit = {},
+    geminiApiKey: String = "",
+    onGeminiApiKeyChange: (String) -> Unit = {},
     selectedExperience: AppExperience = AppExperience.LYRUNE,
     onOpenExperiencePicker: () -> Unit = {},
     onOpenCustomization: () -> Unit = {},
@@ -1141,6 +1147,20 @@ private fun AppearanceSection(
                         checked = youtubeLyricsTranslation,
                         onCheckedChange = onYoutubeLyricsTranslationChange,
                     )
+                }
+                Spacer(Modifier.height(10.dp))
+                var geminiDraft by remember(geminiApiKey) { mutableStateOf(geminiApiKey) }
+                OutlinedTextField(
+                    value = geminiDraft,
+                    onValueChange = { geminiDraft = it },
+                    label = { Text(stringResource(R.string.gemini_api_key_label)) },
+                    supportingText = { Text(stringResource(R.string.gemini_api_key_desc)) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Spacer(Modifier.height(6.dp))
+                Button(onClick = { onGeminiApiKeyChange(geminiDraft.trim()) }) {
+                    Text(stringResource(R.string.save))
                 }
             }
         }

@@ -309,8 +309,75 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private data class StreamCandidate(
+        val url: String,
+        val headers: Map<String, String>,
+        val formatId: String,
+    )
+
     private val onlineSourceByStreamUri = ConcurrentHashMap<String, CanonicalRecording>()
+    private val activeFallbackTrackByStreamUri = ConcurrentHashMap<String, Track>()
+    private val fallbackFormatsByStreamUri = ConcurrentHashMap<String, java.util.ArrayDeque<StreamCandidate>>()
     private val retriedStreamIdentities = ConcurrentHashMap.newKeySet<String>()
+
+    private fun buildPlayableCandidates(
+        resolvedMedia: dev.auralis.studio.resolver.api.ResolverResult.Success,
+    ): List<StreamCandidate> {
+        val seenUrls = mutableSetOf<String>()
+        val result = mutableListOf<StreamCandidate>()
+        val rawById = resolvedMedia.media.rawFormats.associateBy { it.formatId }
+        val leaseHeaders = resolvedMedia.lease?.headers.orEmpty()
+
+        fun push(url: String?, headers: Map<String, String>, formatId: String) {
+            val clean = url?.trim().orEmpty()
+            if (clean.isBlank() || !seenUrls.add(clean)) return
+            val effectiveHeaders = headers.takeIf { it.isNotEmpty() } ?: leaseHeaders
+            dev.auralis.studio.playback.LyruneDataSourceFactory.registerHeaders(clean, effectiveHeaders)
+            result.add(StreamCandidate(clean, effectiveHeaders, formatId))
+        }
+
+        val preferredDescriptor = dev.auralis.studio.resolver.api.ResolverFormatSelector.selectBestDescriptor(
+            formats = resolvedMedia.media.formats,
+            preference = dev.auralis.studio.resolver.api.AudioQualityPreference.BEST,
+            requirePermittedDownload = false,
+            allowSegmentedFallback = true,
+        )
+        preferredDescriptor?.let { desc ->
+            rawById[desc.formatId]?.let { raw ->
+                push(raw.url, raw.httpHeaders, raw.formatId.orEmpty())
+            }
+        }
+        resolvedMedia.lease?.let { lease ->
+            push(lease.url, lease.headers, lease.formatId)
+        }
+
+        val rankedFallbackDescriptors = resolvedMedia.media.formats
+            .filter {
+                (it.mediaKind == dev.auralis.studio.resolver.api.MediaKind.AUDIO_ONLY ||
+                    it.mediaKind == dev.auralis.studio.resolver.api.MediaKind.MUXED_AUDIO_VIDEO) &&
+                    it.drmState == dev.auralis.studio.resolver.api.DrmState.NONE &&
+                    it.resolutionMode != dev.auralis.studio.resolver.api.ResolutionMode.ENGINE_REQUIRED
+            }
+            .sortedWith(
+                compareByDescending<dev.auralis.studio.resolver.api.ResolvedFormatDescriptor> {
+                    it.mediaKind == dev.auralis.studio.resolver.api.MediaKind.AUDIO_ONLY
+                }
+                    .thenByDescending { it.resolutionMode == dev.auralis.studio.resolver.api.ResolutionMode.SEGMENTED_RESOURCE }
+                    .thenByDescending { it.bitrateKbps ?: 0.0 },
+            )
+        for (desc in rankedFallbackDescriptors) {
+            rawById[desc.formatId]?.let { raw ->
+                push(raw.url, raw.httpHeaders, raw.formatId.orEmpty())
+            }
+        }
+        for (raw in resolvedMedia.media.rawFormats) {
+            if (raw.isAudioOnly) push(raw.url, raw.httpHeaders, raw.formatId.orEmpty())
+        }
+        for (raw in resolvedMedia.media.rawFormats) {
+            push(raw.url, raw.httpHeaders, raw.formatId.orEmpty())
+        }
+        return result
+    }
     val audioConfig = MutableStateFlow(AudioConfig())
     val themeSettings = MutableStateFlow(ThemeSettings())
     val homeLayoutSettings = MutableStateFlow(HomeLayoutSettings())
@@ -457,6 +524,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setYoutubeApiKey(key: String) {
         viewModelScope.launch {
             container.settings.setYoutubeApiKey(key)
+        }
+    }
+
+    val geminiApiKey: StateFlow<String> = container.settings.geminiApiKey
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
+
+    fun setGeminiApiKey(key: String) {
+        viewModelScope.launch {
+            container.settings.setGeminiApiKey(key)
         }
     }
 
@@ -724,10 +800,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ?.takeIf { it.isNotBlank() && !it.contains("unknown", ignoreCase = true) }
         val seedQueries = listOfNotNull(
             recentQuery,
-            likedArtist?.let { "$it top tracks" },
-            "trending music hits",
-            "top pop hits 2025",
-            "chill lofi beats",
+            likedArtist?.let { "$it official audio" },
+            "popular songs official audio",
+            "arabic hit songs official audio",
+            "top pop songs official audio",
         ).distinct()
 
         val collected = mutableListOf<dev.auralis.studio.online.OnlineTrack>()
@@ -737,7 +813,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 container.youtubeProvider.search(seed, page = 0)
             }
             if (res is ProviderResult.Success && res.data.isNotEmpty()) {
-                collected.addAll(res.data)
+                val filtered = res.data.filter {
+                    dev.auralis.studio.library.SmartRecommendationEngine.isMusicSongCandidate(it.title, it.durationMs)
+                }
+                collected.addAll(filtered)
             }
         }
         val merged = UnifiedTrackMerger.merge(collected).take(30)
@@ -782,6 +861,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             container.settings.youtubeApiKey.collect { key ->
                 container.youtubeProvider.updateApiKey(key)
+            }
+        }
+        viewModelScope.launch {
+            container.settings.geminiApiKey.collect { key ->
+                dev.auralis.studio.lyrics.LyricsTranslator.configuredGeminiApiKey = key.trim()
             }
         }
         viewModelScope.launch {
@@ -957,39 +1041,72 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
         }
-        // Automatically refresh expired / HTTP 403 YouTube streams instead of showing "Source error"
+        // Automatically fall back to alternate formats (e.g. HLS itag 234) or refresh expired/403 YouTube streams
         playback.onPlayerErrorCallback = { error, failedUri, failedPosMs ->
             val rec = failedUri?.let { onlineSourceByStreamUri[it] }
-            val retryKey = rec?.recordingIdentity ?: failedUri.orEmpty()
-            val isRecoverable = rec != null &&
-                retryKey.isNotBlank() &&
-                (error.errorCodeName.contains("BAD_HTTP_STATUS") ||
+            val failedTrack = failedUri?.let { activeFallbackTrackByStreamUri[it] ?: resolvedOnlineTracks[it] }
+            val isNetworkOrHttpError =
+                error.errorCodeName.contains("BAD_HTTP_STATUS") ||
                     error.errorCodeName.contains("IO_UNSPECIFIED") ||
                     error.errorCodeName.contains("PARSING_CONTAINER") ||
-                    error.errorCodeName.contains("NETWORK_CONNECTION")) &&
-                retriedStreamIdentities.add(retryKey)
+                    error.errorCodeName.contains("NETWORK_CONNECTION")
 
-            if (isRecoverable && rec != null) {
-                val ytSource = rec.sources.firstOrNull { it.provider.equals("youtube", true) } as? OnlineRecordingSource
-                val watchUrl = ytSource?.originalTrack?.sourceUrl?.takeIf { it.isNotBlank() }
-                    ?: ytSource?.providerTrackId?.takeIf { it.isNotBlank() }?.let { "https://www.youtube.com/watch?v=$it" }
-                viewModelScope.launch {
-                    Log.w("MainViewModel", "Playback error (${error.errorCodeName}) for ${rec.title}; invalidating cache and retrying")
-                    container.mediaResolver.invalidate(watchUrl, ytSource?.providerTrackId)
-                    val fresh = withContext(Dispatchers.IO) { resolveOnlineTrackStream(rec) }
-                    if (fresh != null) {
-                        resolvedOnlineTracks[fresh.uri] = fresh
-                        onlineSourceByStreamUri[fresh.uri] = rec
-                        currentPlayingOnlineTrack.value = fresh
-                        playback.play(fresh, listOf(fresh), notifySessionReset = false, startPositionMs = failedPosMs)
-                    } else {
-                        retriedStreamIdentities.remove(retryKey)
-                        Toast.makeText(appContext, "Unable to refresh stream for ${rec.title}", Toast.LENGTH_SHORT).show()
-                    }
+            val remainingQueue = if (isNetworkOrHttpError && !failedUri.isNullOrBlank()) {
+                fallbackFormatsByStreamUri.remove(failedUri)
+            } else null
+            val nextCandidate = remainingQueue?.pollFirst()
+
+            if (nextCandidate != null && failedTrack != null) {
+                val switched = failedTrack.copy(uri = nextCandidate.url)
+                dev.auralis.studio.playback.LyruneDataSourceFactory.registerHeaders(nextCandidate.url, nextCandidate.headers)
+                resolvedOnlineTracks[nextCandidate.url] = switched
+                activeFallbackTrackByStreamUri[nextCandidate.url] = switched
+                if (rec != null) onlineSourceByStreamUri[nextCandidate.url] = rec
+                if (remainingQueue.isNotEmpty()) {
+                    fallbackFormatsByStreamUri[nextCandidate.url] = remainingQueue
                 }
+                val ytId = rec?.onlineSources?.firstOrNull { it.provider.equals("youtube", true) }?.id
+                if (!ytId.isNullOrBlank()) {
+                    container.lyrics.registerYouTubeVideoId(
+                        trackUri = nextCandidate.url,
+                        videoId = ytId,
+                        isLongFormOrPodcast = switched.durationMs > 12 * 60_000L,
+                    )
+                }
+                Log.w("MainViewModel", "Playback error (${error.errorCodeName}) for ${switched.title}; switching to fallback format ${nextCandidate.formatId}")
+                currentPlayingOnlineTrack.value = switched
+                playback.play(switched, listOf(switched), notifySessionReset = false, startPositionMs = failedPosMs)
                 true
             } else {
-                false
+                val retryKey = rec?.recordingIdentity ?: failedUri.orEmpty()
+                val isRecoverable = rec != null &&
+                    retryKey.isNotBlank() &&
+                    isNetworkOrHttpError &&
+                    retriedStreamIdentities.add(retryKey)
+
+                if (isRecoverable && rec != null) {
+                    val ytSource = rec.sources.firstOrNull { it.provider.equals("youtube", true) } as? OnlineRecordingSource
+                    val watchUrl = ytSource?.originalTrack?.sourceUrl?.takeIf { it.isNotBlank() }
+                        ?: ytSource?.providerTrackId?.takeIf { it.isNotBlank() }?.let { "https://www.youtube.com/watch?v=$it" }
+                    viewModelScope.launch {
+                        Log.w("MainViewModel", "Playback error (${error.errorCodeName}) for ${rec.title}; invalidating cache and retrying")
+                        container.mediaResolver.invalidate(watchUrl, ytSource?.providerTrackId)
+                        val fresh = withContext(Dispatchers.IO) { resolveOnlineTrackStream(rec) }
+                        if (fresh != null) {
+                            resolvedOnlineTracks[fresh.uri] = fresh
+                            activeFallbackTrackByStreamUri[fresh.uri] = fresh
+                            onlineSourceByStreamUri[fresh.uri] = rec
+                            currentPlayingOnlineTrack.value = fresh
+                            playback.play(fresh, listOf(fresh), notifySessionReset = false, startPositionMs = failedPosMs)
+                        } else {
+                            retriedStreamIdentities.remove(retryKey)
+                            Toast.makeText(appContext, "Unable to refresh stream for ${rec.title}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                    true
+                } else {
+                    false
+                }
             }
         }
         // Quietly check GitHub releases on launch (respects autoCheckUpdates & 6h cooldown)
@@ -1371,38 +1488,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 )
                             }
                             if (resolvedMedia is dev.auralis.studio.resolver.api.ResolverResult.Success) {
-                                val preferredDescriptor = dev.auralis.studio.resolver.api.ResolverFormatSelector.selectBestDescriptor(
-                                    formats = resolvedMedia.media.formats,
-                                    preference = dev.auralis.studio.resolver.api.AudioQualityPreference.BEST,
-                                    requirePermittedDownload = false,
-                                    allowSegmentedFallback = true,
-                                )
-                                val matchedRaw = preferredDescriptor?.let { desc ->
-                                    resolvedMedia.media.rawFormats.firstOrNull { it.formatId == desc.formatId && it.url.isNotBlank() }
-                                }
-                                val streamUrl = matchedRaw?.url
-                                    ?: resolvedMedia.lease?.url?.takeIf { it.isNotBlank() }
-                                    ?: resolvedMedia.media.rawFormats.firstOrNull { it.isAudioOnly && it.url.isNotBlank() }?.url
-                                    ?: resolvedMedia.media.rawFormats.firstOrNull { it.url.isNotBlank() }?.url
-                                if (!streamUrl.isNullOrBlank()) {
-                                    val streamHeaders = matchedRaw?.httpHeaders?.takeIf { it.isNotEmpty() }
-                                        ?: resolvedMedia.lease?.headers.orEmpty()
-                                    dev.auralis.studio.playback.LyruneDataSourceFactory.registerHeaders(streamUrl, streamHeaders)
-                                    onlineSourceByStreamUri[streamUrl] = unifiedTrack
+                                val candidates = buildPlayableCandidates(resolvedMedia)
+                                val primary = candidates.firstOrNull()
+                                if (primary != null) {
+                                    if (candidates.size > 1) {
+                                        fallbackFormatsByStreamUri[primary.url] = java.util.ArrayDeque(candidates.drop(1))
+                                    }
+                                    onlineSourceByStreamUri[primary.url] = unifiedTrack
                                     container.lyrics.registerYouTubeVideoId(
-                                        trackUri = streamUrl,
+                                        trackUri = primary.url,
                                         videoId = onlineTrack.id,
                                         isLongFormOrPodcast = (resolvedMedia.media.durationMs ?: unifiedTrack.durationMs) > 12 * 60_000L,
                                     )
-                                    return Track(
+                                    val resolvedTrack = Track(
                                         id = -1L,
-                                        uri = streamUrl,
+                                        uri = primary.url,
                                         title = unifiedTrack.title,
                                         artist = unifiedTrack.artist,
                                         album = unifiedTrack.album,
                                         durationMs = resolvedMedia.media.durationMs ?: unifiedTrack.durationMs,
                                         customArtworkUri = unifiedTrack.artworkUrl.takeIf { it.isNotBlank() },
                                     )
+                                    activeFallbackTrackByStreamUri[primary.url] = resolvedTrack
+                                    return resolvedTrack
                                 }
                             }
                         }
@@ -2284,13 +2392,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun requestLyricsTranslation() {
+        val track = currentLyricsTrack ?: return
         val found = _lyricsState.value as? LyricsUiState.Found ?: return
         val lyrics = found.lyrics
         if (lyrics.lines.isEmpty()) return
         viewModelScope.launch {
             try {
-                val translated = container.lyrics.translateLyrics(lyrics)
-                _lyricsState.value = LyricsUiState.Found(translated)
+                val translated = container.lyrics.translateLyricsForTrack(track, lyrics, "ar")
+                if (currentLyricsTrack?.uri == track.uri) {
+                    _lyricsState.value = LyricsUiState.Found(translated)
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
@@ -3114,31 +3225,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             if (resolved is dev.auralis.studio.resolver.api.ResolverResult.Success) {
-                val preferredDescriptor = dev.auralis.studio.resolver.api.ResolverFormatSelector.selectBestDescriptor(
-                    formats = resolved.media.formats,
-                    preference = dev.auralis.studio.resolver.api.AudioQualityPreference.BEST,
-                    requirePermittedDownload = false,
-                    allowSegmentedFallback = true,
-                )
-                val matchedRaw = preferredDescriptor?.let { desc ->
-                    resolved.media.rawFormats.firstOrNull { it.formatId == desc.formatId && it.url.isNotBlank() }
-                }
-                val audioUrl = matchedRaw?.url
-                    ?: resolved.lease?.url?.takeIf { it.isNotBlank() }
-                    ?: resolved.media.rawFormats.firstOrNull { it.isAudioOnly && it.url.isNotBlank() }?.url
-                    ?: resolved.media.rawFormats.firstOrNull { it.url.isNotBlank() }?.url
+                val candidates = buildPlayableCandidates(resolved)
+                val primary = candidates.firstOrNull()
                 val videoUrl = resolved.media.rawFormats.firstOrNull {
                     !it.isAudioOnly && it.url.isNotBlank()
-                }?.url ?: audioUrl
+                }?.url ?: primary?.url
 
                 if (mode == dev.auralis.studio.library.PodcastPlaybackMode.VIDEO) {
                     _podcastVideoStreamUrl.value = videoUrl
                 }
-                val streamUri = audioUrl ?: videoUrl
+                val streamUri = primary?.url ?: videoUrl
                 if (!streamUri.isNullOrBlank()) {
-                    val streamHeaders = matchedRaw?.httpHeaders?.takeIf { it.isNotEmpty() }
-                        ?: resolved.lease?.headers.orEmpty()
-                    dev.auralis.studio.playback.LyruneDataSourceFactory.registerHeaders(streamUri, streamHeaders)
+                    if (candidates.size > 1) {
+                        fallbackFormatsByStreamUri[streamUri] = java.util.ArrayDeque(candidates.drop(1))
+                    }
                     container.lyrics.registerYouTubeVideoId(
                         trackUri = streamUri,
                         videoId = episode.videoId,
@@ -3154,6 +3254,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         customArtworkUri = episode.artworkUrl.takeIf { it.isNotBlank() },
                     )
                     resolvedOnlineTracks[streamUri] = epTrack
+                    activeFallbackTrackByStreamUri[streamUri] = epTrack
+                    episode.canonicalRecording?.let { onlineSourceByStreamUri[streamUri] = it }
                     currentPlayingOnlineTrack.value = epTrack
                     playback.play(epTrack, listOf(epTrack), notifySessionReset = false)
                     val resumePos = podcastRepository.getResumePosition(episode.id)?.positionMs ?: episode.resumePositionMs

@@ -153,4 +153,107 @@ class LyricsTranslatorAndCacheTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun translateLines_subdividesWhenGoogleMergesNewlines() = runTest {
+        val mockClient = HttpClient(MockEngine) {
+            engine {
+                addHandler { request ->
+                    val q = request.url.parameters["q"].orEmpty()
+                    val inputLines = q.lines()
+                    val bodyText = if (inputLines.size > 1) {
+                        // Simulate Google dropping a newline inside multi-line batch
+                        "MERGED_BAD_LINE"
+                    } else {
+                        "OK:${inputLines.first()}"
+                    }
+                    respond(
+                        content = """[[["$bodyText","src",null,null,10]],null,"en"]""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            }
+        }
+        try {
+            val lines = listOf(
+                LyricsLine(1000L, "One"),
+                LyricsLine(2000L, "Two"),
+                LyricsLine(3000L, "Three"),
+            )
+            val result = LyricsTranslator.translateLines(lines, targetLang = "ar", clientOverride = mockClient)
+            assertEquals("OK:One", result[0].translation)
+            assertEquals("OK:Two", result[1].translation)
+            assertEquals("OK:Three", result[2].translation)
+        } finally {
+            mockClient.close()
+        }
+    }
+
+    @Test
+    fun translateLines_usesGeminiPoeticJsonWhenApiKeyConfigured() = runTest {
+        var sawGeminiHeader = false
+        val mockClient = HttpClient(MockEngine) {
+            engine {
+                addHandler { request ->
+                    sawGeminiHeader = request.headers["x-goog-api-key"] == "test-key"
+                    respond(
+                        content = """{"candidates":[{"content":{"parts":[{"text":"[{\"i\":0,\"t\":\"تجعلني أجنّ\"},{\"i\":1,\"t\":\"ينفد منا الوقت\"}]"}]}}]}""",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "application/json"),
+                    )
+                }
+            }
+        }
+        try {
+            val lines = listOf(
+                LyricsLine(1000L, "You drive me crazy"),
+                LyricsLine(2000L, "We're running out of time"),
+            )
+            val res = LyricsTranslator.translateLines(
+                lines = lines,
+                targetLang = "ar",
+                clientOverride = mockClient,
+                trackTitle = "Sample",
+                trackArtist = "Artist",
+                geminiApiKeyOverride = "test-key",
+            )
+            assertTrue(sawGeminiHeader)
+            assertEquals("تجعلني أجنّ", res[0].translation)
+            assertEquals("ينفد منا الوقت", res[1].translation)
+        } finally {
+            mockClient.close()
+        }
+    }
+
+    @Test
+    fun polishLiteralArabic_andMultiKeyCachePersistence() {
+        assertEquals(
+            "ينفد منا الوقت",
+            LyricsTranslator.polishLiteralArabic("We're running out of time", "نحن نفاد الوقت"),
+        )
+        assertEquals(
+            "تجعلني أجنّ",
+            LyricsTranslator.polishLiteralArabic("You drive me crazy", "أنت تقودني إلى الجنون"),
+        )
+
+        val tempDir = Files.createTempDirectory("lyrics_trans_multikey_test").toFile()
+        try {
+            val lines = listOf(LyricsLine(1000L, "Hello world  ", translation = "مرحباً بالعالم"))
+            val cache1 = LyricsTranslationCache(tempDir)
+            cache1.putAll(listOf("yt:abc12345678", "identity:artist - title"), "ar", lines)
+
+            val cache2 = LyricsTranslationCache(tempDir)
+            // Hit using identity key even if stream URL changed and trailing whitespace differed
+            val hit = cache2.getFirst(
+                listOf("yt:different99", "identity:artist - title"),
+                "ar",
+                listOf(LyricsLine(1000L, "Hello world")),
+            )
+            assertNotNull(hit)
+            assertEquals("مرحباً بالعالم", hit!![0].translation)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

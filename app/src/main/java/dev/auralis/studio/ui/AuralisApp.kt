@@ -226,6 +226,7 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
     val lyricsCandidates by viewModel.lyricsCandidates.collectAsStateWithLifecycle()
     val isSearchingLyricsCandidates by viewModel.isSearchingLyricsCandidates.collectAsStateWithLifecycle()
     val youtubeApiKey by viewModel.youtubeApiKey.collectAsStateWithLifecycle()
+    val geminiApiKey by viewModel.geminiApiKey.collectAsStateWithLifecycle()
     val homeLayout = currentHomeLayout
     val offlineRecommendations by viewModel.offlineRecommendations.collectAsStateWithLifecycle()
     val appDisplayName = currentShellPrefs.appDisplayName
@@ -700,6 +701,8 @@ fun AuralisApp(viewModel: MainViewModel = viewModel()) {
                                 onYoutubeLyricsTranslationChange = { enabled ->
                                     coroutineScope.launch { settingsRepo.setYoutubeLyricsTranslation(enabled) }
                                 },
+                                geminiApiKey = geminiApiKey,
+                                onGeminiApiKeyChange = viewModel::setGeminiApiKey,
                                 selectedExperience = selectedExperience,
                                 onSwitchExperience = { nextExp ->
                                     viewModel.switchExperience(nextExp, hostActivity, restartImmediately = true)

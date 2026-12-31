@@ -763,14 +763,98 @@ def _has_audio_only_formats(info: Optional[Dict[str, Any]]) -> bool:
     return False
 
 
+def _probe_url_playable(url: str, headers: Dict[str, Any], timeout: int = 5) -> Tuple[bool, Optional[int]]:
+    """
+    Probes a googlevideo.com direct or HLS URL.
+    For direct progressive googlevideo URLs, verifies both head (bytes=0-4095)
+    AND a mid-stream byte range (bytes=1572864-1576959 when file > 1.6 MB) because
+    YouTube intermittently returns 206 for bytes=0-4095 and HTTP 403 for bytes=0- or >=1.5MB.
+    """
+    import urllib.request
+    import urllib.error
+
+    clean_headers = {
+        k: v for k, v in (headers or {}).items()
+        if k.lower() in ("user-agent", "accept-language")
+    }
+    clean_headers.setdefault("Accept", "*/*")
+
+    if ".m3u8" in url:
+        try:
+            req = urllib.request.Request(url, headers=clean_headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                status = getattr(resp, "status", 200)
+                if not (200 <= status < 400):
+                    return False, status
+                sample = resp.read(256)
+                return (len(sample) > 0 and b"#EXTM3U" in sample), status
+        except urllib.error.HTTPError as he:
+            return (he.code not in (400, 403, 404, 410)), he.code
+        except Exception:
+            return True, None
+
+    total_size: Optional[int] = None
+    try:
+        head_headers = dict(clean_headers)
+        head_headers["Range"] = "bytes=0-4095"
+        req = urllib.request.Request(url, headers=head_headers)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status = getattr(resp, "status", 200)
+            if not (200 <= status < 400):
+                return False, status
+            cr = resp.headers.get("Content-Range") or ""
+            if "/" in cr:
+                tail = cr.rsplit("/", 1)[-1].strip()
+                if tail.isdigit():
+                    total_size = int(tail)
+            sample = resp.read(64)
+            if not sample:
+                return False, status
+    except urllib.error.HTTPError as he:
+        if he.code in (400, 403, 404, 410):
+            return False, he.code
+        return True, he.code
+    except Exception:
+        return True, None
+
+    if total_size is None:
+        try:
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+            clen_vals = qs.get("clen") or []
+            if clen_vals and clen_vals[0].isdigit():
+                total_size = int(clen_vals[0])
+        except Exception:
+            pass
+
+    if total_size is not None and total_size > 1_600_000:
+        try:
+            mid_headers = dict(clean_headers)
+            mid_headers["Range"] = "bytes=1572864-1576959"
+            req_mid = urllib.request.Request(url, headers=mid_headers)
+            with urllib.request.urlopen(req_mid, timeout=timeout) as resp_mid:
+                status_mid = getattr(resp_mid, "status", 200)
+                if not (200 <= status_mid < 400):
+                    return False, status_mid
+                sample_mid = resp_mid.read(64)
+                if not sample_mid:
+                    return False, status_mid
+        except urllib.error.HTTPError as he:
+            if he.code in (400, 403, 404, 410):
+                return False, he.code
+            return True, he.code
+        except Exception:
+            return True, None
+
+    return True, 206
+
+
 def _probe_candidate_playable(info: Dict[str, Any]) -> bool:
     """
-    Lightweight live HTTP check for googlevideo.com URLs so PO-token-gated 403/400 clients
-    (such as android_vr without po_token) are skipped in favor of working clients like visionos.
+    Lightweight live HTTP check for googlevideo.com URLs so PO-token-gated or mid-stream
+    403/400 direct streams are rejected — or automatically switched to verified HLS audio
+    formats (e.g. itag 234/233) present in the same response.
     """
     try:
-        import urllib.request
-        import urllib.error
         raw_formats = info.get("formats") or ([info] if info.get("url") else [])
         lease = _extract_best_lease(raw_formats, "probe", info, None)
         if not lease:
@@ -778,25 +862,41 @@ def _probe_candidate_playable(info: Dict[str, Any]) -> bool:
         url = lease.get("url") or ""
         if "googlevideo.com" not in url:
             return True
-        headers = {
-            k: v for k, v in (lease.get("headers") or {}).items()
-            if k.lower() in ("user-agent", "accept-language")
-        }
-        headers.setdefault("Accept", "*/*")
-        if ".m3u8" not in url:
-            headers["Range"] = "bytes=0-4095"
-        req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            status = getattr(resp, "status", 200)
-            if not (200 <= status < 400):
-                return False
-            sample = resp.read(64)
-            return len(sample) > 0
-    except urllib.error.HTTPError as he:
-        if he.code in (400, 403, 404, 410):
-            logger.info("Probe rejected client stream with HTTP %s", he.code)
-            return False
-        return True
+        ok, status = _probe_url_playable(url, lease.get("headers") or {}, timeout=5)
+        if ok:
+            return True
+        logger.info("Probe rejected direct/best stream (fmt=%s) with HTTP %s", lease.get("formatId"), status)
+
+        # If a direct progressive format was blocked (e.g. 403 past 4KB), check whether
+        # an HLS audio/muxed format in the same extraction actually works and strip the
+        # blocked direct formats so downstream selects the verified HLS stream.
+        if lease.get("resolutionMode") == "DIRECT_RESOURCE":
+            hls_candidates = [
+                f for f in raw_formats
+                if _format_url(f)
+                and _classify_media_kind(f) in ("AUDIO_ONLY", "MUXED_AUDIO_VIDEO")
+                and _classify_drm_state(f, info) == "NONE"
+                and _classify_format_delivery(f, info)[0] == "SEGMENTED_RESOURCE"
+            ]
+            hls_candidates.sort(
+                key=lambda f: (
+                    1 if _classify_media_kind(f) == "AUDIO_ONLY" else 0,
+                    float(f.get("abr") or f.get("tbr") or 0),
+                ),
+                reverse=True,
+            )
+            for hls_fmt in hls_candidates[:2]:
+                hls_url = _format_url(hls_fmt)
+                hls_ok, hls_status = _probe_url_playable(hls_url, hls_fmt.get("http_headers") or {}, timeout=5)
+                if hls_ok:
+                    logger.info("Direct stream blocked (HTTP %s); promoting verified HLS format %s", status, hls_fmt.get("format_id"))
+                    info["formats"] = [
+                        f for f in raw_formats
+                        if _classify_format_delivery(f, info)[0] != "DIRECT_RESOURCE"
+                    ]
+                    return True
+                logger.info("HLS fallback format %s also rejected with HTTP %s", hls_fmt.get("format_id"), hls_status)
+        return False
     except Exception:
         # Network timeout/mock environment: don't discard formats on transient probe error
         return True

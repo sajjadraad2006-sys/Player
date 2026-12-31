@@ -557,6 +557,8 @@
     <string name="youtube_timed_lyrics">كلمات يوتيوب المتزامنة</string>
     <string name="lyrics_translation_title">ترجمة الكلمات المتزامنة</string>
     <string name="lyrics_translation_desc">عرض الترجمة العربية للكلمات مباشرة أسفل السطر الأصلي</string>
+    <string name="gemini_api_key_label">مفتاح Gemini API (اختياري لترجمة شعرية بالذكاء الاصطناعي)</string>
+    <string name="gemini_api_key_desc">أضف مفتاحاً مجانياً من Google AI Studio للحصول على ترجمة عربية طبيعية وغير حرفية. تُحفظ الترجمات للعمل دون إنترنت.</string>
     <string name="load_more">تحميل المزيد</string>
     <string name="loading_more">جارٍ جلب المزيد من النتائج…</string>
     <string name="add_custom_icon">إضافة أيقونة مخصصة</string>

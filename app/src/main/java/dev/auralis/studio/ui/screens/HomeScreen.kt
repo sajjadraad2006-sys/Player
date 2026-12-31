@@ -736,7 +736,7 @@ fun HomeScreen(
 
                         item(key = "online_recommendations_carousel") {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                items(onlineRecommendations, key = { "online_rec_${it.recordingIdentity}" }) { rec ->
+                                items(onlineRecommendations, key = { "online_rec_${it.uiKey}" }) { rec ->
                                     Column(
                                         modifier = Modifier
                                             .width(126.dp)

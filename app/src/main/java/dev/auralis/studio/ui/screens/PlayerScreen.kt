@@ -242,7 +242,15 @@ fun PlayerScreen(
     val isLtr = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Ltr
 
     var queueVisible by remember { mutableStateOf(false) }
+    val hasSavedTranslation = (lyricsState as? LyricsUiState.Found)?.lyrics?.lines?.any { !it.translation.isNullOrBlank() } == true
     var showLyricsTranslation by rememberSaveable(track?.uri) { mutableStateOf(false) }
+    var translationAutoShownForTrack by rememberSaveable(track?.uri) { mutableStateOf(false) }
+    LaunchedEffect(hasSavedTranslation, track?.uri) {
+        if (hasSavedTranslation && !translationAutoShownForTrack) {
+            showLyricsTranslation = true
+            translationAutoShownForTrack = true
+        }
+    }
     var pointA by remember(state.currentMediaItem?.mediaId) { mutableLongStateOf(-1L) }
     var pointB by remember(state.currentMediaItem?.mediaId) { mutableLongStateOf(-1L) }
 
